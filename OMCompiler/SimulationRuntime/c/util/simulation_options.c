@@ -154,6 +154,7 @@ const char *FLAG_NAME[FLAG_MAX+1] = {
   /* FLAG_SR_NLS_INTERNAL_DAMPING_FAC */  "gbnls_internal_damping",
   /* FLAG_SR_NLS_INTERNAL_JACKEEP */      "gbnls_internal_jackeep",
   /* FLAG_MR */                           "gbfm",
+  /* FLAG_MR_FORCING */                   "gbforcing",
   /* FLAG_MR_CTRL */                      "gbfctrl",
   /* FLAG_MR_ERR */                       "gbferr",
   /* FLAG_MR_INT */                       "gbfint",
@@ -311,14 +312,15 @@ const char *FLAG_DESC[FLAG_MAX+1] = {
   /* FLAG_SR_CTRL_FILTER */               "Applies exponential smoothing to the step size factor; gbctrl_filter = 0 yields constant step size, gbctrl_filter = 1 uses full adaptation without averaging.",
   /* FLAG_SR_CTRL_FHR */                  "Applies adaptive damping to the step size factor using Führer’s approach, scaling it by h_fac *= (h_n / h_n1)^gamma to penalize repeated rejections or reward successful step acceptance.",
   /* FLAG_SR_ERR */                       "Error estimation method for solver gbode (single-rate, slow states integrator).",
-  /* FLAG_SR_INT */                       "Interpolation method of solver gbode (single-rate, slow states integrator)",
+  /* FLAG_SR_INT */                       "Interpolation method of solver gbode for writing out solutions (single-rate, slow states integrator)",
   /* FLAG_SR_NLS */                       "Non-linear solver method of solver gbode (single-rate, slow states integrator)",
   /* FLAG_SR_NLS_INTERNAL_DAMPING_FAC */  "Value specifies damping applied to the estimated convergence rate in the first Newton iteration (0 <= value <= 1). Only valid for -gbnls=internal.",
   /* FLAG_SR_NLS_INTERNAL_JACKEEP */      "Value specifies how often the ODE Jacobian is recalculated (0 <= value < 1). Only valid for -gbnls=internal.",
   /* FLAG_MR */                           "Value specifies the chosen solver of solver gbode (multi-rate, fast states integrator)",
+  /* FLAG_MR_FORCING */                   "Value specifies the forcing, i.e. interpolation method, for the fixed slow states during fast state integration",
   /* FLAG_MR_CTRL */                      "Step size control of solver gbode (multi-rate, fast states integrator)",
   /* FLAG_MR_ERR */                       "Error estimation method for gbode solver (multi-rate, fast states integrator).",
-  /* FLAG_MR_INT */                       "Interpolation method of solver gbode (multi-rate, fast states integrator)",
+  /* FLAG_MR_INT */                       "Interpolation method of solver gbode for writing out solutions (multi-rate, fast states integrator)",
   /* FLAG_MR_NLS */                       "Non-linear solver method of solver gbode (multi-rate, fast states integrator)",
   /* FLAG_MR_PAR */                       "Define percentage of states for the fast states selection of solver gbode",
   /* FLAG_RT */                           "value specifies the scaling factor for real-time synchronization (0 disables)",
@@ -679,6 +681,8 @@ const char *FLAG_DETAILED_DESC[FLAG_MAX+1] = {
   /* FLAG_MR */
   "  Value specifies the chosen solver of solver gbode (multi-rate, fast states integrator).\n"
   "  Current Restriction: Fully implicit (Gauss, Radau, Lobatto) RK methods are not supported, yet.",
+  /* FLAG_MR_FORCING */
+  "  Value specifies the forcing, i.e. interpolation method, for the fixed slow states during fast state integration",
   /* FLAG_MR_CTRL */
   "  Step size control of solver gbode (multi-rate, fast states integrator).",
   /* FLAG_MR_ERR */
@@ -882,6 +886,7 @@ const flag_repeat_policy FLAG_REPEAT_POLICIES[FLAG_MAX] = {
   /* FLAG_SR_NLS */                       FLAG_REPEAT_POLICY_FORBID,
   /* FLAG_SR_NLS_INTERNAL_DAMPING_FAC */  FLAG_REPEAT_POLICY_FORBID,
   /* FLAG_SR_NLS_INTERNAL_JACKEEP */      FLAG_REPEAT_POLICY_FORBID,
+  /* FLAG_MR_FORCING */                   FLAG_REPEAT_POLICY_FORBID,
   /* FLAG_MR */                           FLAG_REPEAT_POLICY_FORBID,
   /* FLAG_MR_CTRL */                      FLAG_REPEAT_POLICY_FORBID,
   /* FLAG_MR_ERR */                       FLAG_REPEAT_POLICY_FORBID,
@@ -1044,6 +1049,7 @@ const int FLAG_TYPE[FLAG_MAX] = {
   /* FLAG_SR_NLS_INTERNAL_DAMPING_FAC */  FLAG_TYPE_OPTION,
   /* FLAG_SR_NLS_INTERNAL_JACKEEP */      FLAG_TYPE_OPTION,
   /* FLAG_MR */                           FLAG_TYPE_OPTION,
+  /* FLAG_MR_FORCING */                   FLAG_TYPE_OPTION,
   /* FLAG_MR_CTRL */                      FLAG_TYPE_OPTION,
   /* FLAG_MR_ERR */                       FLAG_TYPE_OPTION,
   /* FLAG_MR_INT */                       FLAG_TYPE_OPTION,
@@ -1123,6 +1129,14 @@ const char *GB_METHOD_NAME[RK_MAX] = {
   /* RK_GAUSS4 */          "gauss4",
   /* RK_GAUSS5 */          "gauss5",
   /* RK_GAUSS6 */          "gauss6",
+  /* ROS_ROS2 */           "ros2",
+  /* ROS_ROS3P */          "ros3p",
+  /* ROS_ROS4*/            "ros4",
+  /* ROS_RODAS3P */        "rodas3p",
+  /* ROS_RODAS5P */        "rodas5p",
+  /* ROS_ROS2S_W */        "ros2s_w",
+  /* ROS_ROS34PW2 */       "ros34pw2",
+  /* ROS_RODAS4PW */       "rodas4pw",
   /* RK_MERSON */          "merson",
   /* RK_MERSONSSC1 */      "mersonSsc1",
   /* RK_MERSONSSC2 */      "mersonSsc2",
@@ -1189,6 +1203,14 @@ const char *GB_METHOD_DESC[RK_MAX] = {
   /* RK_GAUSS4 */          "Implicit Runge-Kutta method of Gauss (order 8, A-stable)",
   /* RK_GAUSS5 */          "Implicit Runge-Kutta method of Gauss (order 10, A-stable)",
   /* RK_GAUSS6 */          "Implicit Runge-Kutta method of Gauss (order 12, A-stable)",
+  /* ROS_ROS2 */           "Linearly implicit Rosenbrock ROS2 (order 2(1), 2 stages, dense order 2)",
+  /* ROS_ROS3P */          "Linearly implicit Rosenbrock ROS3P (order 3(2), 3 stages, dense order 2)",
+  /* ROS_ROS4 */           "Linearly Implicit Rosenbrock method (order 4, L-stable)",
+  /* ROS_RODAS3P */        "Linearly implicit Rosenbrock Rodas3P (order 3(2), 5 stages, dense order 3)",
+  /* ROS_RODAS5P */        "Linearly implicit Rosenbrock Rodas5P (order 5(4), 8 stages, dense order 4)",
+  /* ROS_ROS2S_W */        "Linearly implicit Rosenbrock-W ROS2S (order 2(1), 3 stages, dense order 2)",
+  /* ROS_ROS34PW2 */       "Linearly implicit Rosenbrock-W ROS34PW2 (order 3(2), 4 stages, dense order 2)",
+  /* ROS_RODAS4PW */       "Linearly implicit Rosenbrock-W Rodas4PW (order 4(3), 9 stages, dense order 3, experimental)",
   /* RK_MERSON */          "Explicit Runge-Kutta Merson method (order 4)",
   /* RK_MERSONSSC1 */      "Explicit Runge-Kutta Merson method with large stability region (order 1)",
   /* RK_MERSONSSC2 */      "Explicit Runge-Kutta Merson method with large stability region (order 2)",
@@ -1271,7 +1293,8 @@ const char *GB_INTERPOL_METHOD_NAME[GB_INTERPOL_MAX] = {
   /* GB_INTERPOL_HERMITE_b */       "hermite_b",
   /* GB_INTERPOL_HERMITE_ERRCTRL */ "hermite_errctrl",
   /* GB_DENSE_OUTPUT */             "dense_output",
-  /* GB_DENSE_OUTPUT_ERRCTRL */     "dense_output_errctrl"
+  /* GB_DENSE_OUTPUT_ERRCTRL */     "dense_output_errctrl",
+  /* GB_INTERPOL_FORCING */         "forcing"
 };
 
 const char *GB_INTERPOL_METHOD_DESC[GB_INTERPOL_MAX] = {
@@ -1282,7 +1305,8 @@ const char *GB_INTERPOL_METHOD_DESC[GB_INTERPOL_MAX] = {
   /* GB_INTERPOL_HERMITE_b */       "Hermite interpolation (only for right hand side)",
   /* GB_INTERPOL_HERMITE_ERRCTRL */ "Hermite interpolation with error control",
   /* GB_DENSE_OUTPUT */             "use dense output formula for interpolation",
-  /* GB_DENSE_OUTPUT_ERRCTRL */     "use dense output fomular with error control"
+  /* GB_DENSE_OUTPUT_ERRCTRL */     "use dense output fomular with error control",
+  /* GB_INTERPOL_FORCING */         "forcing"
 };
 
 const char *GB_ERROR_METHOD_NAME[GB_ERROR_MAX] = {

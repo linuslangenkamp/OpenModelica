@@ -52,6 +52,7 @@ int gbContractiveDefectErrorEstimator(GB_ERROR_CONTEXT *context, const GB_ERROR_
 int gbContractiveFilterErrorEstimator(GB_ERROR_CONTEXT *context, const GB_ERROR_ESTIMATOR *estimator);
 int gbTwoStepErrorEstimator(GB_ERROR_CONTEXT *context, const GB_ERROR_ESTIMATOR *estimator);
 int gbRichardsonErrorEstimator(GB_ERROR_CONTEXT *context, const GB_ERROR_ESTIMATOR *estimator);
+int gbRosenbrockEmbeddedErrorEstimator(GB_ERROR_CONTEXT *context, const GB_ERROR_ESTIMATOR *estimator);
 
 double gbScaledErrorTolerance(double tol, int methodOrder, int estimatorOrder, modelica_boolean richardson);
 

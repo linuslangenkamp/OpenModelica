@@ -31,6 +31,7 @@
 #include "gbode_main.h"
 #include "gbode_nls.h"
 #include "gbode_internal_nls.h"
+#include "gbode_rosenbrock_linear.h"
 #include "gbode_err.h"
 #include "gbode_util.h"
 
@@ -181,7 +182,7 @@ int full_implicit_MS_MR(DATA* data, threadData_t* threadData, SOLVER_INFO* solve
   // set simulation time with respect to the current stage
   sData->timeValue = gbfData->time + gbfData->stepSize;
   // interpolate the slow states on the current time of gbfData->yOld for correct evaluation of gbfData->res_const
-  gb_interpolation(gbData->interpolation,
+  gb_interpolation(gbData->forcingInterpolation,
                    gbData->timeLeft,  gbData->yLeft,  gbData->kLeft,
                    gbData->timeRight, gbData->yRight, gbData->kRight,
                    sData->timeValue,  sData->realVars,
@@ -1068,4 +1069,338 @@ int gbode_richardson(DATA* data, threadData_t* threadData, SOLVER_INFO* solverIn
   }
 
   return step_info;
+}
+
+static int rosenbrockNumericalFt(DATA *data,
+                                 threadData_t *threadData,
+                                 DATA_GBODE *gbData,
+                                 DATA_ROSENBROCK *rosData,
+                                 double time,
+                                 double *y,
+                                 double *f0)
+{
+  SIMULATION_DATA *sData = (SIMULATION_DATA *)data->localData[0];
+  modelica_real *fODE = sData->realVars + gbData->nStates;
+
+  const int nStates = gbData->nStates;
+  const double delta = sqrt(DBL_EPSILON) * fmax(1.0, fabs(time));
+
+  sData->timeValue = time + delta;
+  memcpy(sData->realVars, y, nStates * sizeof(double));
+
+  if (gbode_fODE(data, threadData, &gbData->stats.nCallsODE, NULL) != 0)
+  {
+    return -1;
+  }
+
+  for (int i = 0; i < nStates; i++)
+  {
+    rosData->ft[i] = (fODE[i] - f0[i]) / delta;
+  }
+
+  sData->timeValue = time;
+  memcpy(sData->realVars, y, nStates * sizeof(double));
+  memcpy(fODE, f0, nStates * sizeof(double));
+
+  return 0;
+}
+
+int rosenbrock_step(DATA *data, threadData_t *threadData, SOLVER_INFO *solverInfo)
+{
+  SIMULATION_DATA *sData = (SIMULATION_DATA *)data->localData[0];
+  modelica_real *fODE = sData->realVars + data->modelData->nStates;
+
+  DATA_GBODE *gbData = (DATA_GBODE *)solverInfo->solverData;
+  BUTCHER_TABLEAU *tableau = gbData->tableau;
+  ROSENBROCK_TABLEAU *ros = tableau->rosenbrock;
+  DATA_ROSENBROCK *rosData = gbData->rosData;
+
+  const int nStates = gbData->nStates;
+  const int nStages = tableau->nStages;
+  const double h = gbData->stepSize;
+
+  GB_ERROR_CONTEXT error_context = {data, threadData, gbData, NULL, FALSE};
+
+  if (ros == NULL || rosData == NULL || rosData->linearData == NULL)
+  {
+    return -1;
+  }
+
+  sData->timeValue = gbData->time;
+  memcpy(sData->realVars, gbData->yOld, nStates * sizeof(double));
+
+  if (gbode_fODE(data, threadData, &gbData->stats.nCallsODE, NULL) != 0)
+  {
+    return -1;
+  }
+
+  memcpy(gbData->f, fODE, nStates * sizeof(double));
+
+  if (gbRosenbrockLinearPrepare(data, threadData, gbData, rosData->linearData) != 0)
+  {
+    return -1;
+  }
+
+  if (rosenbrockNumericalFt(data, threadData, gbData, rosData, gbData->time, gbData->yOld, gbData->f) != 0)
+  {
+    return -1;
+  }
+
+  if (gbRosenbrockLinearFactorize(data, gbData, rosData->linearData, 1.0 / (h * ros->gamma)) != 0)
+  {
+    return -1;
+  }
+
+  for (int stage = 0; stage < nStages; stage++)
+  {
+    double *Xi = gbData->x + stage * nStates;
+    double *Ki = gbData->k + stage * nStates;
+    double *Fi = rosData->f + stage * nStates;
+
+    gbData->act_stage = stage;
+
+    memset(Ki, 0, nStates * sizeof(double));
+
+    if (ros->rhs_source[stage] >= 0)
+    {
+      const int source = ros->rhs_source[stage];
+      memcpy(Xi, gbData->x + source * nStates, nStates * sizeof(double));
+      memcpy(Fi, rosData->f + source * nStates, nStates * sizeof(double));
+    }
+    else
+    {
+      memcpy(Xi, gbData->yOld, nStates * sizeof(double));
+
+      for (int i = 0; i < nStates; i++)
+      {
+        for (int j = 0; j < stage; j++)
+        {
+          Xi[i] += ros->A[stage * nStages + j] * gbData->k[j * nStates + i];
+        }
+      }
+
+      if (stage == 0 && ros->alpha[stage] == 0.0)
+      {
+        memcpy(Fi, gbData->f, nStates * sizeof(double));
+      }
+      else
+      {
+        sData->timeValue = gbData->time + ros->alpha[stage] * h;
+        memcpy(sData->realVars, Xi, nStates * sizeof(double));
+
+        if (gbode_fODE(data, threadData, &gbData->stats.nCallsODE, NULL) != 0)
+        {
+          return -1;
+        }
+
+        memcpy(Fi, fODE, nStates * sizeof(double));
+      }
+    }
+
+    /* Hairer Rosenbrock stage equation */
+    for (int i = 0; i < nStates; i++)
+    {
+      double rhs = Fi[i] + h * ros->gamma_ft[stage] * rosData->ft[i];
+      for (int j = 0; j < stage; j++)
+      {
+        rhs += ros->C[stage * nStages + j] * gbData->k[j * nStates + i] / h;
+      }
+
+      gbData->res_const[i] = rhs;
+    }
+
+    if (gbRosenbrockLinearSolve(rosData->linearData,
+                                gbData->res_const) != 0)
+    {
+      return -1;
+    }
+
+    memcpy(Ki, gbData->res_const, nStates * sizeof(double));
+  }
+
+  memcpy(gbData->y, gbData->yOld, nStates * sizeof(double));
+
+  for (int i = 0; i < nStates; i++)
+  {
+    for (int stage = 0; stage < nStages; stage++)
+    {
+      gbData->y[i] += ros->M[stage] * gbData->k[stage * nStates + i];
+    }
+  }
+
+  if (gbEstimateError(&error_context, &tableau->error.active) < 0)
+  {
+    return -1;
+  }
+
+  return 0;
+}
+
+int rosenbrock_step_MR(DATA *data, threadData_t *threadData, SOLVER_INFO *solverInfo)
+{
+  SIMULATION_DATA *sData = (SIMULATION_DATA *)data->localData[0];
+  modelica_real *fODE = sData->realVars + data->modelData->nStates;
+
+  DATA_GBODE *gbData = (DATA_GBODE *)solverInfo->solverData;
+  DATA_GBODEF *gbfData = gbData->gbfData;
+
+  BUTCHER_TABLEAU *tableau = gbfData->tableau;
+  ROSENBROCK_TABLEAU *ros = tableau->rosenbrock;
+  DATA_ROSENBROCK *rosData = gbfData->rosData;
+
+  const int nStates = gbData->nStates;
+  const int nFastStates = gbData->nFastStates;
+  const int nStages = tableau->nStages;
+  const double h = gbfData->stepSize;
+
+  GB_ERROR_CONTEXT error_context = {data, threadData, gbData, gbfData, TRUE};
+
+  if (ros == NULL || rosData == NULL || rosData->linearData == NULL)
+  {
+    return -1;
+  }
+
+  if (nFastStates == 0)
+  {
+    memcpy(gbfData->y, gbfData->yOld, nStates * sizeof(double));
+    return 0;
+  }
+
+  memset(rosData->ft, 0, nStates * sizeof(double));
+
+  slowStateCache_merge_left(gbData, gbfData->slowStateCache, gbfData->yOld);
+
+  sData->timeValue = gbfData->time;
+  memcpy(sData->realVars, gbfData->yOld, nStates * sizeof(double));
+
+  if (gbode_fODE(data, threadData, &gbfData->stats.nCallsODE, gbfData->evalSelectionFast) != 0)
+  {
+    return -1;
+  }
+
+  memset(gbfData->f, 0, nStates * sizeof(double));
+
+  for (int fast = 0; fast < nFastStates; fast++)
+  {
+    const int idx = gbData->fastStatesIdx[fast];
+    gbfData->f[idx] = fODE[idx];
+  }
+
+  if (gbRosenbrockLinearPrepare(data, threadData, gbData, rosData->linearData) != 0) {
+    return -1;
+  }
+
+  if (gbRosenbrockLinearFactorize(data, gbData, rosData->linearData, 1.0 / (h * ros->gamma)) != 0) {
+    return -1;
+  }
+
+  for (int stage = 0; stage < nStages; stage++)
+  {
+    double *Xi = gbfData->x + stage * nStates;
+    double *Ki = gbfData->k + stage * nStates;
+    double *Fi = rosData->f + stage * nStates;
+
+    gbfData->act_stage = stage;
+
+    memset(Ki, 0, nStates * sizeof(double));
+    memset(Fi, 0, nStates * sizeof(double));
+
+    if (ros->rhs_source[stage] >= 0)
+    {
+      const int source = ros->rhs_source[stage];
+
+      memcpy(Xi, gbfData->x + source * nStates, nStates * sizeof(double));
+
+      for (int fast = 0; fast < nFastStates; fast++)
+      {
+        const int idx = gbData->fastStatesIdx[fast];
+        Fi[idx] = rosData->f[source * nStates + idx];
+      }
+    }
+    else
+    {
+      memcpy(Xi, gbfData->yOld, nStates * sizeof(double));
+
+      for (int fast = 0; fast < nFastStates; fast++)
+      {
+        const int idx = gbData->fastStatesIdx[fast];
+
+        for (int j = 0; j < stage; j++)
+        {
+          Xi[idx] += ros->A[stage * nStages + j] * gbfData->k[j * nStates + idx];
+        }
+      }
+
+      slowStateCache_merge_stage(gbData, gbfData->slowStateCache, stage, Xi);
+
+      if (stage == 0 && ros->alpha[stage] == 0.0)
+      {
+        for (int fast = 0; fast < nFastStates; fast++)
+        {
+          const int idx = gbData->fastStatesIdx[fast];
+          Fi[idx] = gbfData->f[idx];
+        }
+      }
+      else
+      {
+        sData->timeValue = gbfData->time + ros->alpha[stage] * h;
+        memcpy(sData->realVars, Xi, nStates * sizeof(double));
+
+        if (gbode_fODE(data, threadData, &gbfData->stats.nCallsODE, gbfData->evalSelectionFast) != 0)
+        {
+          return -1;
+        }
+
+        for (int fast = 0; fast < nFastStates; fast++)
+        {
+          const int idx = gbData->fastStatesIdx[fast];
+          Fi[idx] = fODE[idx];
+        }
+      }
+    }
+
+    for (int fast = 0; fast < nFastStates; fast++)
+    {
+      const int idx = gbData->fastStatesIdx[fast];
+
+      double rhs = Fi[idx] + h * ros->gamma_ft[stage] * rosData->ft[idx];
+
+      for (int j = 0; j < stage; j++)
+      {
+        rhs += ros->C[stage * nStages + j] * gbfData->k[j * nStates + idx] / h;
+      }
+
+      gbfData->yOldPacked[fast] = rhs;
+    }
+
+    if (gbRosenbrockLinearSolve(rosData->linearData, gbfData->yOldPacked) != 0)
+    {
+      return -1;
+    }
+
+    for (int fast = 0; fast < nFastStates; fast++)
+    {
+      const int idx = gbData->fastStatesIdx[fast];
+      Ki[idx] = gbfData->yOldPacked[fast];
+    }
+  }
+
+  memcpy(gbfData->y, gbfData->yOld, nStates * sizeof(double));
+
+  for (int fast = 0; fast < nFastStates; fast++)
+  {
+    const int idx = gbData->fastStatesIdx[fast];
+
+    for (int stage = 0; stage < nStages; stage++)
+    {
+      gbfData->y[idx] += ros->M[stage] * gbfData->k[stage * nStates + idx];
+    }
+  }
+
+  if (gbEstimateError(&error_context, &tableau->error.active) < 0)
+  {
+    return -1;
+  }
+
+  return 0;
 }

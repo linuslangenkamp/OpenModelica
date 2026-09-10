@@ -172,6 +172,7 @@ enum _FLAG
   FLAG_SR_NLS_INTERNAL_DAMPING_FAC,
   FLAG_SR_NLS_INTERNAL_JACKEEP,
   FLAG_MR,
+  FLAG_MR_FORCING,
   FLAG_MR_CTRL,
   FLAG_MR_ERR,
   FLAG_MR_INT,
@@ -277,6 +278,14 @@ enum GB_METHOD {
   RK_GAUSS4,          /* gauss4*/
   RK_GAUSS5,          /* gauss5*/
   RK_GAUSS6,          /* gauss6*/
+  ROS_ROS2,           /* ros2 */
+  ROS_ROS3P,          /* ros3p */
+  ROS_ROS4,           /* ros4 */
+  ROS_RODAS3P,        /* rodas3p */
+  ROS_RODAS5P,        /* rodas5p */
+  ROS_ROS2S_W,        /* ros2s_w */
+  ROS_ROS34PW2,       /* ros34pw2 */
+  ROS_RODAS4PW,       /* rodas4pw */
   RK_MERSON,          /* merson*/
   RK_MERSONSSC1,      /* mersonSsc1*/
   RK_MERSONSSC2,      /* mersonSsc2*/
@@ -352,6 +361,7 @@ enum GB_INTERPOL_METHOD {
   GB_INTERPOL_HERMITE_ERRCTRL,  /* Hermite interpolation with error control */
   GB_DENSE_OUTPUT,              /* Dense output, if available else hermite */
   GB_DENSE_OUTPUT_ERRCTRL,      /* Dense output, if available else hermite with error control */
+  GB_INTERPOL_FORCING,          /* Method-specific macro-to-fast forcing interpolation */
 
   GB_INTERPOL_MAX
 };

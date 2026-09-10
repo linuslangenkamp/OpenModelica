@@ -2864,6 +2864,12 @@ char* System_getSimulationHelpTextSphinx(int detailed, int sphinx)
         flagDesc = GB_METHOD_DESC;
         break;
 
+      case FLAG_MR_FORCING:
+        numExtraFlags = RK_MAX;
+        flagName = GB_INTERPOL_METHOD_NAME;
+        flagDesc = GB_INTERPOL_METHOD_DESC;
+        break;
+
       case FLAG_MR_INT:
         numExtraFlags = GB_INTERPOL_MAX;
         flagName = GB_INTERPOL_METHOD_NAME;

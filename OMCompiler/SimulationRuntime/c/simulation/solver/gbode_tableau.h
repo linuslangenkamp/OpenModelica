@@ -70,6 +70,7 @@ typedef int (*gb_error_estimator_fn)(GB_ERROR_CONTEXT *context, const GB_ERROR_E
 // some macros for stack arrays
 #define MAX_GBODE_STAGES 35
 #define MAX_GBODE_FIRK_STAGES 8
+#define MAX_GBODE_ROS_STAGES 4
 
 // accessor for t_transform->L fields
 #define GBODE_L_INDEX(row, col) (((row) * ((row) - 1)) / 2 + (col))
@@ -409,6 +410,22 @@ typedef struct STAGE_VALUE_PREDICTORS {
   int nStages;
 } STAGE_VALUE_PREDICTORS;
 
+typedef struct ROSENBROCK_TABLEAU
+{
+  double gamma;       /* W = M / (h * gamma) - J */
+  double *A;          /* Y_i = y_n + sum_j A_ij K_j */
+  double *C;          /* W K_i = f_i + 1/h M sum_j C_ij K_j + h gamma_ft_i f_t */
+  double *M;          /* y_{n+1} = y_n + sum_i M_i K_i */
+  double *E;          /* err = sum_i E_i K_i */
+  double *alpha;      /* t_i = t_n + alpha_i h */
+  double *gamma_ft;   /* f_t coefficients */
+  int *rhs_source;    /* -1 = new RHS, >= 0 = reuse stage */
+  int dense_degree;   /* d_i(theta) polynomial degree */
+  double *dense_D;    /* dense_D[(q-1)*S+i], q=1,...,degree */
+  int spc_degree;     /* SPC polynomial degree */
+  double *spc_mu;     /* spc_mu[q*S+i], q=0,...,degree */
+} ROSENBROCK_TABLEAU;
+
 /**
  * @brief Butcher tableau specifiying a Runge-Kutta method.
  *
@@ -444,10 +461,12 @@ typedef struct BUTCHER_TABLEAU {
   modelica_boolean isKLeftAvailable;  /* Availability of function values on left hand side */
   modelica_boolean isKRightAvailable; /* Availability of function values on right hand side */
   gb_dense_output dense_output;       /* Generic dense output function */
+  gb_dense_output forcing_output;     /* Multirate forcing function of slow states */
   T_TRANSFORM *t_transform;           /* T-transformation for FIRK methods */
   STAGE_VALUE_PREDICTORS *svp;        /* Stage-Value-Predictors for (E)SDIRK methods */
   GB_ERROR_ESTIMATOR_SET error;       /* Available and active error estimators */
-  enum GB_ERROR_METHOD error_method; /* Requested error estimator */
+  enum GB_ERROR_METHOD error_method;  /* Requested error estimator */
+  ROSENBROCK_TABLEAU *rosenbrock;     /* NULL for RK */
 } BUTCHER_TABLEAU;
 
 /**
@@ -458,7 +477,8 @@ enum GM_TYPE {
   GM_TYPE_EXPLICIT,     /* Explicit: A is lower triangular matrix */
   GM_TYPE_DIRK,         /* Diagonal implicit: A is triangular matrix */
   GM_TYPE_IMPLICIT,     /* Implicit: A has elements above diagonal */
-  MS_TYPE_IMPLICIT      /* NEW: Implicit multi-step method, A is completely zero! */
+  MS_TYPE_IMPLICIT,     /* NEW: Implicit multi-step method, A is completely zero! */
+  GM_TYPE_ROSENBROCK    /* Rosenbrock or Rosenbrock-W method - linear implicit method */
 };
 
 /* Function prototypes */

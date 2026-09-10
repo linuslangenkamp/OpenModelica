@@ -53,6 +53,9 @@ int full_implicit_RK_MR(DATA* data, threadData_t* threadData, SOLVER_INFO* solve
 int gbodef_richardson(DATA* data, threadData_t* threadData, SOLVER_INFO* solverInfo);
 int gbode_richardson(DATA* data, threadData_t* threadData, SOLVER_INFO* solverInfo);
 
+int rosenbrock_step(DATA *data, threadData_t *threadData, SOLVER_INFO *solverInfo);
+int rosenbrock_step_MR(DATA *data, threadData_t *threadData, SOLVER_INFO *solverInfo);
+
 #ifdef __cplusplus
 };
 #endif

@@ -62,6 +62,13 @@ typedef int (*gm_step_function)(DATA* data, threadData_t* threadData, SOLVER_INF
 
 typedef struct SLOW_STATE_CACHE SLOW_STATE_CACHE;
 
+typedef struct DATA_ROSENBROCK
+{
+  double *f;              /* Stage RHS values F_i, size S*N */
+  double *ft;             /* f_t(t_n,y_n), size N */
+  void *linearData;       /* Rosenbrock linear-system/factorization data */
+} DATA_ROSENBROCK;
+
 typedef struct DATA_GBODEF{
   enum GB_METHOD GM_method;                         /* Method to use for integration. */
   enum GM_TYPE type;                                /* Type of GB method */
@@ -95,7 +102,7 @@ typedef struct DATA_GBODEF{
   double *err;                                      /* error of each individual state during integration err = errest/errtol*/
   double *errValues;                                /* ring buffer for step size control */
   double *stepSizeValues;                           /* ring buffer for step size control */
-
+  DATA_ROSENBROCK *rosData;                         /* additional fields for rosenbrock methods */
   double time, timeLeft, timeRight, eventTime;      /* actual time values and the time values of the current interpolation interval */
   double extrapolationStepSize;                     /* last step size for extrapolation / in sync with yLast and kLast */
   double extrapolationBaseTime;                     /* base time for extrapolation / in sync with yLast and kLast */
@@ -153,6 +160,7 @@ typedef struct DATA_GBODE{
   double *yv, *kv, *tv;                             /* Buffer storage of the last values of states (yv) and their derivatives (kv) */
   double *yr, *kr, *tr;                             /* Backup storage of the buffers yv, kv, tv for Richardson extrapolation */
   double *res_const;                                /* Constant parts of residual for non-linear system of implicit RK method. */
+  DATA_ROSENBROCK *rosData;                         /* additional fields for rosenbrock methods */
   double *errest;                                   /* Absolute error estimator of each individual state */
   double *errtol;                                   /* Given error tolerance of each individual state */
   double *err;                                      /* error of each individual state during integration err = errest/errtol*/
@@ -175,7 +183,8 @@ typedef struct DATA_GBODE{
   int currentErrorOrder;                            /* Actual error estimator order used by the last step attempt */
   int ringBufferSize;                               /* Buffer size for storing the error, stepSize and last values of states (yv) and their derivatives (kv) */
   modelica_boolean multi_rate;                      /* Flag for the birate mode */
-  enum GB_INTERPOL_METHOD interpolation;            /* Interpolation method */
+  enum GB_INTERPOL_METHOD interpolation;            /* Interpolation method for events + output */
+  enum GB_INTERPOL_METHOD forcingInterpolation;     /* Slow-state forcing interpolation */
   modelica_boolean isExplicit;                      /* Boolean stating if the RK method is explicit */
   BUTCHER_TABLEAU* tableau;                         /* Butcher tableau of the Runge-Kutta method */
   int initialFailures;                              /* Counts asserts during initialization in order to reduce first tried step size */

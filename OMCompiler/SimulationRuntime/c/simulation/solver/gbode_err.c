@@ -188,6 +188,46 @@ int gbEmbeddedErrorEstimator(GB_ERROR_CONTEXT *context, const GB_ERROR_ESTIMATOR
   return estimator->order;
 }
 
+int gbRosenbrockEmbeddedErrorEstimator(GB_ERROR_CONTEXT *context, const GB_ERROR_ESTIMATOR *estimator)
+{
+  const double *E = (const double *) estimator->data;
+  if (E == NULL) return GB_ERROR_ESTIMATOR_FAILED;
+
+  if (context->isFast)
+  {
+    DATA_GBODE *gbData = context->gbData;
+    DATA_GBODEF *gbfData = context->gbfData;
+    const int nStates = gbData->nStates;
+    const int nStages = gbfData->tableau->nStages;
+
+    for (int fastIdx = 0; fastIdx < gbData->nFastStates; fastIdx++)
+    {
+      const int idx = gbData->fastStatesIdx[fastIdx];
+      double err = 0.0;
+      for (int stage = 0; stage < nStages; stage++)
+      {
+        err += E[stage] * gbfData->k[stage * nStates + idx];
+      }
+      gbfData->errest[idx] = fabs(err);
+    }
+  }
+  else
+  {
+    DATA_GBODE *gbData = context->gbData;
+    const int nStates = gbData->nStates;
+    const int nStages = gbData->tableau->nStages;
+
+    dgemv_(&CHAR_NO_TRANS, &nStates, &nStages,
+           &DBL_ONE, gbData->k, &nStates,
+           E, &INT_ONE,
+           &DBL_ZERO, gbData->errest, &INT_ONE);
+
+    absErrorEstimate_gb(nStates, gbData->errest);
+  }
+
+  return estimator->order;
+}
+
 int gbContractiveDefectErrorEstimator(GB_ERROR_CONTEXT *context, const GB_ERROR_ESTIMATOR *estimator)
 {
   CONTRACTIVE_DEFECT *contractive = (CONTRACTIVE_DEFECT *) estimator->data;

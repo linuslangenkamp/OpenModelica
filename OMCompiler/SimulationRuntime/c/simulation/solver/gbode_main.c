@@ -44,6 +44,7 @@
 #include "gbode_events.h"
 #include "gbode_nls.h"
 #include "gbode_internal_nls.h"
+#include "gbode_rosenbrock_linear.h"
 #include "gbode_sparse.h"
 #include "gbode_step.h"
 #include "gbode_util.h"
@@ -111,6 +112,39 @@ int gbode_fODE(DATA *data, threadData_t *threadData, unsigned int* counter, EVAL
   return ret;
 }
 
+DATA_ROSENBROCK *allocRosenbrockData(int nStages, int nStates)
+{
+  DATA_ROSENBROCK *ros = calloc(1, sizeof(DATA_ROSENBROCK));
+
+  ros->f = malloc(nStages * nStates * sizeof(double));
+  ros->ft = malloc(nStates * sizeof(double));
+
+  return ros;
+}
+
+void freeRosenbrockData(DATA_ROSENBROCK *ros)
+{
+  if (ros == NULL) return;
+
+  if (ros->linearData != NULL) {
+    gbRosenbrockLinearFree(ros->linearData);
+  }
+
+  free(ros->f);
+  free(ros->ft);
+  free(ros);
+}
+
+static inline modelica_boolean gbodeUsesNls(enum GM_TYPE type)
+{
+  return type == GM_TYPE_DIRK || type == GM_TYPE_IMPLICIT || type == MS_TYPE_IMPLICIT;
+}
+
+static inline modelica_boolean gbodeNeedsJacobian(enum GM_TYPE type)
+{
+  return gbodeUsesNls(type) || type == GM_TYPE_ROSENBROCK;
+}
+
 /**
  * @brief Function allocates memory needed for chosen gbodef method.
  *
@@ -161,6 +195,10 @@ int gbodef_allocateData(DATA *data, threadData_t *threadData, SOLVER_INFO *solve
     gbfData->isExplicit = FALSE;
     gbfData->step_fun = &(full_implicit_MS_MR);
     break;
+  case GM_TYPE_ROSENBROCK:
+    gbfData->isExplicit = FALSE;
+    gbfData->step_fun = &(rosenbrock_step_MR);
+    break;
   case GM_TYPE_IMPLICIT:
     if (getGB_NLS_method(FLAG_MR_NLS) != GB_NLS_INTERNAL)
     {
@@ -173,7 +211,7 @@ int gbodef_allocateData(DATA *data, threadData_t *threadData, SOLVER_INFO *solve
     throwStreamPrint(NULL, "Not handled case for Runge-Kutta method %i", gbfData->type);
   }
 
-  gbfData->nlsSolverMethod = gbfData->isExplicit ? GB_NLS_UNKNOWN : getGB_NLS_method(FLAG_MR_NLS);
+  gbfData->nlsSolverMethod = gbodeUsesNls(gbfData->type) ? getGB_NLS_method(FLAG_MR_NLS) : GB_NLS_UNKNOWN;
   finalizeButcherTableauError(gbfData->tableau, gbfData->nlsSolverMethod);
 
   infoStreamPrint(OMC_LOG_SOLVER, 0, "Step control factor is set to %g", gbfData->tableau->fac);
@@ -233,32 +271,28 @@ int gbodef_allocateData(DATA *data, threadData_t *threadData, SOLVER_INFO *solve
   gbfData->evalSelectionFast = allocEvalSelection(data->modelData->dag);
 
   /* initialize analytic Jacobian, if available and needed */
-  if (!gbfData->isExplicit) {
-    // Allocate Jacobian, if !gbfData->isExplcit and gbData->isExplicit
-    // Free is done in gbode_freeData
+  if (gbodeNeedsJacobian(gbfData->type)) {
     jacobian = &(data->simulationInfo->analyticJacobians[data->callback->INDEX_JAC_A]);
-    if (gbData->isExplicit) {
+
+    // Initialize the Jacobian here only if the outer method does not already need it.
+    if (!gbodeNeedsJacobian(gbData->type)) {
       data->callback->initialAnalyticJacobianA(data, threadData, jacobian);
       if (jacobian->availability == JACOBIAN_AVAILABLE || jacobian->availability == JACOBIAN_ONLY_SPARSITY) {
         infoStreamPrint(OMC_LOG_SOLVER, 1, "Initialized Jacobian:");
         infoStreamPrint(OMC_LOG_SOLVER, 0, "columns: %zu rows: %zu", jacobian->sizeCols, jacobian->sizeRows);
         infoStreamPrint(OMC_LOG_SOLVER, 0, "NNZ:  %u colors: %u", jacobian->sparsePattern->nnz, jacobian->sparsePattern->maxColors);
         messageClose(OMC_LOG_SOLVER);
-      }
-      else {
-        throwStreamPrint(threadData, "##GBODE## Implicit method requires a sparse pattern for the jacobian but no sparse pattern is generated.");
+      } else {
+        throwStreamPrint(threadData, "##GBODE## Implicit/Rosenbrock fast method requires a sparse pattern for the Jacobian but no sparse pattern is generated.");
       }
 
       JACOBIAN_METHOD jacobianMethod = setJacobianMethod(threadData, jacobian->availability);
 
       gbfData->symJacAvailable = jacobian->availability == JACOBIAN_AVAILABLE;
-      // change GBODE specific jacobian method
       if (jacobianMethod == SYMJAC) {
-        warningStreamPrint(OMC_LOG_STDOUT, 0, "Symbolic Jacobians without coloring are currently not supported by GBODE."
-                                          " Colored symbolical Jacobian will be used.");
-      } else if(jacobianMethod == NUMJAC || jacobianMethod == COLOREDNUMJAC || jacobianMethod == INTERNALNUMJAC) {
-        warningStreamPrint(OMC_LOG_STDOUT, 0, "Numerical Jacobians without coloring are currently not supported by GBODE."
-                                          " Colored numerical Jacobian will be used.");
+        warningStreamPrint(OMC_LOG_STDOUT, 0, "Symbolic Jacobians without coloring are currently not supported by GBODE. Colored symbolical Jacobian will be used.");
+      } else if (jacobianMethod == NUMJAC || jacobianMethod == COLOREDNUMJAC || jacobianMethod == INTERNALNUMJAC) {
+        warningStreamPrint(OMC_LOG_STDOUT, 0, "Numerical Jacobians without coloring are currently not supported by GBODE. Colored numerical Jacobian will be used.");
         gbfData->symJacAvailable = FALSE;
       }
     } else {
@@ -268,17 +302,26 @@ int gbodef_allocateData(DATA *data, threadData_t *threadData, SOLVER_INFO *solve
       data->callback->getDAG_JacA(data, threadData, jacobian);
     }
     if (!jacobian->dag) {
-      throwStreamPrint(threadData,
-                       "Cannot create multirate data structures without a valid Jacobian DAG. Use a symbolic Jacobian "
-                       "(--generateDynamicJacobian=symbolic), an explicit integrator, or switch to single-rate integration.");
+      throwStreamPrint(threadData, "Cannot create multirate data structures without a valid Jacobian DAG. Use a symbolic Jacobian (--generateDynamicJacobian=symbolic), an explicit integrator, or switch to single-rate integration.");
     }
 
     initializeSparsePattern_GBODEF(data, gbfData);
 
-    /* Initialize data for the nonlinear solver */
-    gbfData->nlsData = initRK_NLS_DATA_MR(data, threadData, gbfData);
-    if (!gbfData->nlsData) {
-      return -1;
+    if (gbodeUsesNls(gbfData->type)) {
+      gbfData->nlsData = initRK_NLS_DATA_MR(data, threadData, gbfData);
+      if (!gbfData->nlsData) {
+        return -1;
+      }
+    } else {
+      /* Rosenbrock fast solver: no nonlinear system. */
+      gbfData->nlsData = NULL;
+
+      gbfData->rosData = allocRosenbrockData(gbfData->tableau->nStages, gbData->nStates);
+      gbfData->rosData->linearData = gbRosenbrockLinearAllocate(data, gbData, TRUE);
+
+      if (!gbfData->rosData->linearData) {
+        return -1;
+      }
     }
   } else {
     gbfData->symJacAvailable = FALSE;
@@ -291,24 +334,8 @@ int gbodef_allocateData(DATA *data, threadData_t *threadData, SOLVER_INFO *solve
   if (!gbfData->tableau->withDenseOutput) {
     if (gbfData->interpolation == GB_DENSE_OUTPUT) gbfData->interpolation = GB_INTERPOL_HERMITE;
   }
-  switch (gbfData->interpolation)
-  {
-  case GB_INTERPOL_LIN:
-    infoStreamPrint(OMC_LOG_SOLVER, 0, "Linear interpolation is used for emitting results");
-    break;
-  case GB_INTERPOL_HERMITE:
-  case GB_INTERPOL_HERMITE_a:
-  case GB_INTERPOL_HERMITE_b:
-  case GB_INTERPOL_HERMITE_ERRCTRL:
-    infoStreamPrint(OMC_LOG_SOLVER, 0, "Hermite interpolation is used for the slow states");
-    break;
-  case GB_DENSE_OUTPUT:
-  case GB_DENSE_OUTPUT_ERRCTRL:
-    infoStreamPrint(OMC_LOG_SOLVER, 0, "Dense output is used for emitting results");
-    break;
-  default:
-    throwStreamPrint(NULL, "Unhandled interpolation case.");
-  }
+
+  infoStreamPrint(OMC_LOG_SOLVER, 0, "Fast output interpolation: %s", GB_INTERPOL_METHOD_NAME[gbfData->interpolation]);
 
   if (OMC_ACTIVE_STREAM(OMC_LOG_GBODE_STATES)) {
     enum { bufSize = 4096 };
@@ -397,6 +424,10 @@ int gbode_allocateData(DATA *data, threadData_t *threadData, SOLVER_INFO *solver
     gbData->isExplicit = FALSE;
     gbData->step_fun = &(full_implicit_MS);
     break;
+  case GM_TYPE_ROSENBROCK:
+    gbData->isExplicit = FALSE;
+    gbData->step_fun = &(rosenbrock_step);
+    break;
   default:
     throwStreamPrint(NULL, "gbode_allocateData: Unknown type %i", gbData->type);
   }
@@ -407,7 +438,7 @@ int gbode_allocateData(DATA *data, threadData_t *threadData, SOLVER_INFO *solver
     gbData->isExplicit = FALSE;
   }
 
-  gbData->nlsSolverMethod = gbData->isExplicit ? GB_NLS_UNKNOWN : getGB_NLS_method(FLAG_SR_NLS);
+  gbData->nlsSolverMethod = gbodeUsesNls(gbData->type) ? getGB_NLS_method(FLAG_SR_NLS) : GB_NLS_UNKNOWN;
   finalizeButcherTableauError(gbData->tableau, gbData->nlsSolverMethod);
 
   // detect controller method
@@ -494,44 +525,48 @@ int gbode_allocateData(DATA *data, threadData_t *threadData, SOLVER_INFO *solver
   gbode_setVarAttributes(data, gbData);
 
   /* initialize analytic Jacobian, if available and needed */
-  if (!gbData->isExplicit) {
+  if (gbodeNeedsJacobian(gbData->type)) {
     jacobian = &(data->simulationInfo->analyticJacobians[data->callback->INDEX_JAC_A]);
     data->callback->initialAnalyticJacobianA(data, threadData, jacobian);
-    if(jacobian->availability == JACOBIAN_AVAILABLE || jacobian->availability == JACOBIAN_ONLY_SPARSITY) {
+
+    if (jacobian->availability == JACOBIAN_AVAILABLE || jacobian->availability == JACOBIAN_ONLY_SPARSITY) {
       infoStreamPrint(OMC_LOG_SOLVER, 1, "Initialized Jacobian:");
       infoStreamPrint(OMC_LOG_SOLVER, 0, "columns: %zu rows: %zu", jacobian->sizeCols, jacobian->sizeRows);
       infoStreamPrint(OMC_LOG_SOLVER, 0, "NNZ:  %u colors: %u", jacobian->sparsePattern->nnz, jacobian->sparsePattern->maxColors);
       messageClose(OMC_LOG_SOLVER);
-    }
-    else {
-      throwStreamPrint(threadData, "##GBODE## Implicit method requires a sparse pattern for the jacobian but no sparse pattern is generated.");
+    } else {
+      throwStreamPrint(threadData, "##GBODE## Implicit/Rosenbrock method requires a sparse pattern for the Jacobian but no sparse pattern is generated.");
     }
 
     JACOBIAN_METHOD jacobianMethod = setJacobianMethod(threadData, jacobian->availability);
 
     gbData->symJacAvailable = jacobian->availability == JACOBIAN_AVAILABLE;
-    // change GBODE specific jacobian method
+
     if (jacobianMethod == SYMJAC) {
-      warningStreamPrint(OMC_LOG_STDOUT, 0, "Symbolic Jacobians without coloring are currently not supported by GBODE."
-                                        " Colored symbolical Jacobian will be used.");
+      warningStreamPrint(OMC_LOG_STDOUT, 0, "Symbolic Jacobians without coloring are currently not supported by GBODE. Colored symbolical Jacobian will be used.");
     } else if (jacobianMethod == NUMJAC || jacobianMethod == COLOREDNUMJAC || jacobianMethod == INTERNALNUMJAC) {
-      warningStreamPrint(OMC_LOG_STDOUT, 0, "Numerical Jacobians without coloring are currently not supported by GBODE."
-                                        " Colored numerical Jacobian will be used.");
+      warningStreamPrint(OMC_LOG_STDOUT, 0, "Numerical Jacobians without coloring are currently not supported by GBODE. Colored numerical Jacobian will be used.");
       gbData->symJacAvailable = FALSE;
     }
 
     initializeSparsePattern_GBODE(data, gbData);
 
-    /* Initialize data for the nonlinear solver */
-    gbData->nlsData = initRK_NLS_DATA(data, threadData, gbData);
-    if (!gbData->nlsData) {
-      return -1;
-    } else {
+    if (gbodeUsesNls(gbData->type)) {
+      gbData->nlsData = initRK_NLS_DATA(data, threadData, gbData);
+      if (!gbData->nlsData) {
+        return -1;
+      }
+
       infoStreamPrint(OMC_LOG_SOLVER, 1, "Nominal values of the states:");
       for (int i = 0; i < gbData->nStates; i++) {
         infoStreamPrint(OMC_LOG_SOLVER, 0, "%s = %g", data->modelData->realVarsData[i].info.name, gbData->nlsData->nominal[i]);
       }
       messageClose(OMC_LOG_SOLVER);
+    } else {
+      /* Rosenbrock: Jacobian + linear solver, but no nonlinear system. */
+      gbData->nlsData = NULL;
+      gbData->rosData = allocRosenbrockData(gbData->tableau->nStages, gbData->nStates);
+      gbData->rosData->linearData = gbRosenbrockLinearAllocate(data, gbData, FALSE);
     }
   } else {
     gbData->symJacAvailable = FALSE;
@@ -556,10 +591,12 @@ int gbode_allocateData(DATA *data, threadData_t *threadData, SOLVER_INFO *solver
     gbData->sortedStatesIdx[i] = i;
   }
 
-  if (gbData->multi_rate && omc_flagValue[FLAG_SR_INT]==NULL) {
-    gbData->interpolation = GB_DENSE_OUTPUT;
+  gbData->interpolation = getInterpolationMethod(FLAG_SR_INT);
+
+  if (gbData->multi_rate) {
+    gbData->forcingInterpolation = getInterpolationMethod(FLAG_MR_FORCING);
   } else {
-    gbData->interpolation = getInterpolationMethod(FLAG_SR_INT);
+    gbData->forcingInterpolation = GB_INTERPOL_UNKNOWN;
   }
 
   if (!gbData->tableau->withDenseOutput) {
@@ -570,31 +607,12 @@ int gbode_allocateData(DATA *data, threadData_t *threadData, SOLVER_INFO *solver
     }
   }
 
-  enum { bufSize = 1024 };
-  char buffer[bufSize];
+  infoStreamPrint(OMC_LOG_SOLVER, 0, "Outer output interpolation: %s", GB_INTERPOL_METHOD_NAME[gbData->interpolation]);
+
   if (gbData->multi_rate) {
-    snprintf(buffer, bufSize, "%s", " and slow states interpolation");
-  } else {
-    snprintf(buffer, bufSize, "%s"," ");
+    infoStreamPrint(OMC_LOG_SOLVER, 0, "Slow-state forcing interpolation: %s", GB_INTERPOL_METHOD_NAME[gbData->forcingInterpolation]);
   }
-  switch (gbData->interpolation)
-  {
-  case GB_INTERPOL_LIN:
-    infoStreamPrint(OMC_LOG_SOLVER, 0, "Linear interpolation is used for emitting results%s", buffer);
-    break;
-  case GB_INTERPOL_HERMITE_ERRCTRL:
-  case GB_INTERPOL_HERMITE_a:
-  case GB_INTERPOL_HERMITE_b:
-  case GB_INTERPOL_HERMITE:
-    infoStreamPrint(OMC_LOG_SOLVER, 0, "Hermite interpolation is used for emitting results%s", buffer);
-    break;
-  case GB_DENSE_OUTPUT:
-  case GB_DENSE_OUTPUT_ERRCTRL:
-    infoStreamPrint(OMC_LOG_SOLVER, 0, "Dense output is used for emitting results%s", buffer);
-    break;
-  default:
-    throwStreamPrint(NULL, "Unhandled interpolation case.");
-  }
+
   gbData->err_int = 0;            // needed, if GB_INTERPOL_HERMITE_ERRCTRL or GB_DENSE_OUTPUT_ERRCTRL is used
 
   if (gbData->multi_rate) {
@@ -619,18 +637,20 @@ void gbodef_freeData(DATA_GBODEF *gbfData)
 {
   freeEvalSelection(gbfData->evalSelectionFast);
 
-  /* Free non-linear system data */
-  freeRK_NLS_DATA(gbfData->nlsSolverMethod, gbfData->nlsData);
+  if (gbfData->nlsData != NULL) {
+    freeRK_NLS_DATA(gbfData->nlsSolverMethod, gbfData->nlsData);
+  }
 
-  /* Free Jacobian */
+  if (gbfData->rosData != NULL) {
+    freeRosenbrockData(gbfData->rosData);
+  }
+
   freeJacobianCopy(gbfData->jacobian);
 
-  /* Free sparsity data. */
   freeSparsePattern(gbfData->sparsePattern_ODE);
   freeSparsePattern(gbfData->sparsePattern_NLS);
   free(gbfData->sparseWork);
 
-  /* Free Butcher tableau */
   freeButcherTableau(gbfData->tableau);
 
   free(gbfData->y);
@@ -677,16 +697,18 @@ void gbode_freeData(DATA* data, DATA_GBODE *gbData)
   JACOBIAN* jacobian = &(data->simulationInfo->analyticJacobians[data->callback->INDEX_JAC_A]);
   freeJacobian(jacobian);
 
-  /* Free non-linear system data */
-  freeRK_NLS_DATA(gbData->nlsSolverMethod, gbData->nlsData);
+  if (gbData->nlsData != NULL) {
+    freeRK_NLS_DATA(gbData->nlsSolverMethod, gbData->nlsData);
+  }
 
-  /* Free Jacobian */
+  if (gbData->rosData != NULL) {
+    freeRosenbrockData(gbData->rosData);
+  }
+
   freeJacobianCopy(gbData->jacobian);
 
-  /* Free sparsity data. */
   freeSparsePattern(gbData->sparsePattern_NLS);
 
-  /* Free Butcher tableau */
   freeButcherTableau(gbData->tableau);
 
   if (gbData->multi_rate)
@@ -694,7 +716,7 @@ void gbode_freeData(DATA* data, DATA_GBODE *gbData)
     gbodef_freeData(gbData->gbfData);
     gbData->gbfData = NULL;
   }
-  /* Free multi-rate data */
+
   free(gbData->err);
   free(gbData->errValues);
   free(gbData->stepSizeValues);
@@ -708,7 +730,6 @@ void gbode_freeData(DATA* data, DATA_GBODE *gbData)
   free(gbData->slowStatesIdx);
   free(gbData->sortedStatesIdx);
 
-  /* Free remaining arrays */
   free(gbData->y);
   free(gbData->yOld);
   free(gbData->yLast);
@@ -803,7 +824,7 @@ void gbode_init(DATA* data, threadData_t* threadData, SOLVER_INFO* solverInfo)
   }
 
   /* reset statistics, because it is accumulated in solver_main.c */
-  if (!gbData->isExplicit)
+  if (gbodeUsesNls(gbData->type))
     gbData->nlsData->numberOfJEval = 0;
   resetSolverStats(&gbData->stats);
 
@@ -940,13 +961,17 @@ int gbodef_main(DATA *data, threadData_t *threadData, SOLVER_INFO *solverInfo, d
     updateEvalSelection(data, gbData);
     gbfData->extrapolationValid = FALSE;
     gbfData->fastStateUpdateCount++;
+
+    slowStateCache_invalidate(gbfData->slowStateCache);
+
+    if (gbodeNeedsJacobian(gbfData->type)) {
+      updateSparsePattern_GBODEF(data, gbData);
+    }
   }
 
-  if (fastStatesChange && !gbfData->isExplicit) {
+  if (fastStatesChange && gbodeUsesNls(gbfData->type)) {
     struct dataSolver *solverData = gbfData->nlsData->solverData;
-    // set number of non-linear variables and corresponding nominal values (changes dynamically during simulation)
     gbfData->nlsData->size = gbData->nFastStates;
-    slowStateCache_invalidate(gbfData->slowStateCache);
 
     infoStreamPrint(OMC_LOG_GBODE, 1, "Fast states and corresponding nominal values:");
     for (ii = 0; ii < nFastStates; ii++) {
@@ -959,45 +984,48 @@ int gbodef_main(DATA *data, threadData_t *threadData, SOLVER_INFO *solverInfo, d
     messageClose(OMC_LOG_GBODE);
 
     if (gbfData->sparsePattern_NLS) {
-      updateSparsePattern_GBODEF(data, gbData);
-      if (gbfData->nlsSolverMethod != GB_NLS_INTERNAL)
-      {
+      if (gbfData->nlsSolverMethod != GB_NLS_INTERNAL) {
         gbfData->jacobian->sizeCols = nFastStates;
         gbfData->jacobian->sizeRows = nFastStates;
       }
 
-      /* TODO don't free and realloc, instead overwrite large enough buffer */
-      switch (gbfData->nlsSolverMethod)
-      {
+      switch (gbfData->nlsSolverMethod) {
       case GB_NLS_NEWTON:
         ((DATA_NEWTON *)solverData->ordinaryData)->n = gbData->nFastStates;
         break;
-      case GB_NLS_KINSOL:
+
+      case GB_NLS_KINSOL: {
         nlsKinsolFree(solverData->ordinaryData);
-        /* Set NLS user data */
-        NLS_USERDATA* nlsUserData = initNlsUserData(data, threadData, -1, gbfData->nlsData, gbfData->jacobian);
-        nlsUserData->solverData = (void*) gbfData;
-        solverData->ordinaryData = (void*) nlsKinsolAllocate(gbfData->nlsData->size, nlsUserData, FALSE, !!gbfData->nlsData->sparsePattern);
+        NLS_USERDATA *nlsUserData = initNlsUserData(data, threadData, -1, gbfData->nlsData, gbfData->jacobian);
+        nlsUserData->solverData = (void *)gbfData;
+        solverData->ordinaryData = (void *)nlsKinsolAllocate(gbfData->nlsData->size, nlsUserData, FALSE, !!gbfData->nlsData->sparsePattern);
         break;
-      case GB_NLS_KINSOL_B:
+      }
+
+      case GB_NLS_KINSOL_B: {
         B_nlsKinsolFree(solverData->ordinaryData);
-        /* Set NLS user data */
-        NLS_USERDATA* B_nlsUserData = initNlsUserData(data, threadData, -1, gbfData->nlsData, gbfData->jacobian);
-        B_nlsUserData->solverData = (void*) gbfData;
-        solverData->ordinaryData = (void*) B_nlsKinsolAllocate(gbfData->nlsData->size, B_nlsUserData, FALSE, !!gbfData->nlsData->sparsePattern);
+        NLS_USERDATA *nlsUserData = initNlsUserData(data, threadData, -1, gbfData->nlsData, gbfData->jacobian);
+        nlsUserData->solverData = (void *)gbfData;
+        solverData->ordinaryData = (void *)B_nlsKinsolAllocate(gbfData->nlsData->size, nlsUserData, FALSE, !!gbfData->nlsData->sparsePattern);
         break;
+      }
+
       case GB_NLS_INTERNAL:
-        // notify internal to update the sparsity + symbolic factorization in the next iteration
         gbInternalScheduleFastStatesUpdate(solverData->ordinaryData);
         break;
+
       default:
         throwStreamPrint(NULL, "NLS method %s not yet implemented.", GB_NLS_METHOD_NAME[gbfData->nlsSolverMethod]);
       }
     }
+
     // TODO: -gbnls=internal currently does not use the Jacobian eval selection
     if (gbfData->nlsSolverMethod != GB_NLS_INTERNAL && gbfData->symJacAvailable) {
       updateEvalSelectionJacobian(data, gbData);
     }
+  }
+  else if (fastStatesChange && gbfData->type == GM_TYPE_ROSENBROCK) {
+    gbRosenbrockLinearScheduleFastStatesUpdate(gbfData->rosData->linearData);
   }
 
   // print informations on the calling details
@@ -1321,7 +1349,7 @@ int gbodef_main(DATA *data, threadData_t *threadData, SOLVER_INFO *solverInfo, d
                      nFastStates, gbData->fastStatesIdx,  nStates, gbfData->tableau, gbfData->x, gbfData->k);
   }
   /* Solver statistics */
-  if (!gbfData->isExplicit)
+  if (gbodeUsesNls(gbfData->type))
   {
     gbfData->stats.nCallsJacobian += gbfData->nlsData->numberOfJEval;
     gbfData->nlsData->numberOfJEval = 0;
@@ -1866,6 +1894,7 @@ int gbode_main(DATA *data, threadData_t *threadData, SOLVER_INFO *solverInfo)
       gbData->lastStepSize = gbData->stepSize;  // Save the current step size before updating
       // Calculate a new step size based on recent error and step size history,
       // the method’s error order, and the control method in use
+      gbData->maxStepSize = 0.2; // TESTING
       gbData->stepSize *= GenericController(gbData->errValues, gbData->stepSizeValues, gbData->currentErrorOrder, gbData->ctrl_method);
 
       // Ensure the new step size does not exceed the user-defined maximum step size (if set)
@@ -2130,7 +2159,7 @@ int gbode_main(DATA *data, threadData_t *threadData, SOLVER_INFO *solverInfo)
                                           && solverInfo->currentTime >= data->simulationInfo->nextSampleEvent;
 
   /* Solver statistics */
-  if (!gbData->isExplicit && gbData->nlsSolverMethod != GB_NLS_INTERNAL)
+  if (gbodeUsesNls(gbData->type) && gbData->nlsSolverMethod != GB_NLS_INTERNAL)
     gbData->stats.nCallsJacobian = gbData->nlsData->numberOfJEval;
   if (!solverInfo->solverNoEquidistantGrid && fabs(targetTime - stopTime) < GB_MINIMAL_STEP_SIZE && OMC_ACTIVE_STREAM(OMC_LOG_STATS)) {
     if (gbData->multi_rate) {

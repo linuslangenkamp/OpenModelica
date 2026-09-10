@@ -236,8 +236,7 @@ enum GB_INTERPOL_METHOD getInterpolationMethod(enum _FLAG flag)
 {
   enum GB_INTERPOL_METHOD method;
   const char *flag_value;
-  assertStreamPrint(NULL, flag==FLAG_SR_INT || flag==FLAG_MR_INT, "Illegal input to getInterpolationMethod. Expected FLAG_SR_INT or FLAG_MR_INT ");
-
+  assertStreamPrint(NULL, flag == FLAG_SR_INT || flag == FLAG_MR_INT || flag == FLAG_MR_FORCING, "Illegal input to getInterpolationMethod. Expected FLAG_SR_INT, FLAG_MR_INT or FLAG_MR_FORCING.");
   if (omc_flag[flag]) {
     flag_value = omc_flagValue[flag];
     for (method = GB_INTERPOL_UNKNOWN; method < GB_INTERPOL_MAX; method++) {
@@ -252,21 +251,25 @@ enum GB_INTERPOL_METHOD getInterpolationMethod(enum _FLAG flag)
     }
     dumpOptions(FLAG_NAME[flag], flag_value, GB_INTERPOL_METHOD_NAME, GB_INTERPOL_MAX);
     return GB_INTERPOL_UNKNOWN;
-  } else {
-    // Default value
-    if (flag == FLAG_MR_INT) {
-      method = getInterpolationMethod(FLAG_SR_INT);
-      if (method == GB_INTERPOL_HERMITE_ERRCTRL || method == GB_DENSE_OUTPUT_ERRCTRL) {
-        warningStreamPrint(OMC_LOG_SOLVER, 0, "Chosen gbode interpolation method %s not supported for fast state integration", GB_INTERPOL_METHOD_NAME[method]);
-        infoStreamPrint(OMC_LOG_SOLVER, 0, "Chosen gbode interpolation method: dense_output [default]");
-        method = GB_DENSE_OUTPUT;
-      }
-      return method;
-    } else {
-      infoStreamPrint(OMC_LOG_SOLVER, 0, "Chosen gbode interpolation method: dense_output_errctrl [default]");
-      return GB_DENSE_OUTPUT_ERRCTRL;
-    }
   }
+
+  /* Default values */
+  if (flag == FLAG_MR_INT) {
+    method = getInterpolationMethod(FLAG_SR_INT);
+    if (method == GB_INTERPOL_HERMITE_ERRCTRL || method == GB_DENSE_OUTPUT_ERRCTRL || method == GB_INTERPOL_FORCING) {
+      infoStreamPrint(OMC_LOG_SOLVER, 0, "Chosen gbode interpolation method: dense_output [default]");
+      method = GB_DENSE_OUTPUT;
+    }
+    return method;
+  }
+
+  if (flag == FLAG_MR_FORCING) {
+    infoStreamPrint(OMC_LOG_SOLVER, 0, "Chosen gbode forcing interpolation method: forcing [default]");
+    return GB_INTERPOL_FORCING;
+  }
+
+  infoStreamPrint(OMC_LOG_SOLVER, 0, "Chosen gbode interpolation method: dense_output_errctrl [default]");
+  return GB_DENSE_OUTPUT_ERRCTRL;
 }
 
 /**

@@ -327,6 +327,15 @@ void gb_interpolation(enum GB_INTERPOL_METHOD interpolMethod, double ta, double*
   case GB_INTERPOL_HERMITE:
     hermite_interpolation(ta, fa, dfa, tb, fb, dfb, t, f, nIdx, idx, nStates);
     break;
+  case GB_INTERPOL_FORCING:
+    if (tableau->forcing_output != NULL) {
+      tableau->forcing_output(tableau, fa, x, k, (t - ta) / (tb - ta), tb - ta, f, nIdx, idx, nStates);
+    } else if (tableau->withDenseOutput && tableau->dense_output != NULL) {
+      tableau->dense_output(tableau, fa, x, k, (t - ta) / (tb - ta), tb - ta, f, nIdx, idx, nStates);
+    } else {
+      hermite_interpolation(ta, fa, dfa, tb, fb, dfb, t, f, nIdx, idx, nStates);
+    }
+    break;
   default:
     throwStreamPrint(NULL, "Not handled case in gb_interpolation. Unknown interpolation method %i.", interpolMethod);
   }
@@ -958,7 +967,7 @@ static inline int slowStateCache_slot(SLOW_STATE_CACHE *cache, int i)
 static inline void slowStateCache_interpolate_slow_to_fast_node(DATA_GBODE *gbData, double time_value, double *out)
 {
   modelica_boolean use_sparse_slow_interp = ((double) gbData->nSlowStates / (double) gbData->nStates < 0.2);
-  gb_interpolation(gbData->gbfData->interpolation,
+  gb_interpolation(gbData->forcingInterpolation,
                   gbData->timeLeft,   gbData->yLeft,  gbData->kLeft,
                   gbData->timeRight,  gbData->yRight, gbData->kRight,
                   time_value, out,

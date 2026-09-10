@@ -264,17 +264,16 @@ static SPARSE_PATTERN* initializeSparsePatternBlock(DATA* data, modelica_boolean
 
 static SPARSE_PATTERN* initializeSparsePattern_IRK(DATA* data);
 
-void initializeSparsePattern_GBODE(DATA* data, DATA_GBODE* gbData)
+void initializeSparsePattern_GBODE(DATA *data, DATA_GBODE *gbData)
 {
   assertStreamPrint(NULL, !gbData->isExplicit,
                     "Cannot initialize GBODE sparsity for an explicit method.");
-  if (gbData->type == GM_TYPE_IMPLICIT && gbData->nlsSolverMethod != GB_NLS_INTERNAL)
-  {
+
+  const modelica_boolean useInternal = gbData->nlsSolverMethod == GB_NLS_INTERNAL || gbData->type == GM_TYPE_ROSENBROCK;
+  if (gbData->type == GM_TYPE_IMPLICIT && !useInternal) {
     gbData->sparsePattern_NLS = initializeSparsePattern_IRK(data);
-  }
-  else
-  {
-    gbData->sparsePattern_NLS = initializeSparsePatternBlock(data, gbData->nlsSolverMethod != GB_NLS_INTERNAL);
+  } else {
+    gbData->sparsePattern_NLS = initializeSparsePatternBlock(data, !useInternal);
   }
 }
 
@@ -283,7 +282,7 @@ void initializeSparsePattern_GBODEF(DATA* data, DATA_GBODEF* gbfData)
   assertStreamPrint(NULL, !gbfData->isExplicit,
                     "Cannot initialize GBODEF sparsity for an explicit method.");
   JACOBIAN *jacobian = &data->simulationInfo->analyticJacobians[data->callback->INDEX_JAC_A];
-  const modelica_boolean useInternal = gbfData->nlsSolverMethod == GB_NLS_INTERNAL;
+  const modelica_boolean useInternal = gbfData->nlsSolverMethod == GB_NLS_INTERNAL || gbfData->type == GM_TYPE_ROSENBROCK;
   gbfData->sparseWork = malloc(jacobian->sizeRows * sizeof(unsigned int));
   gbfData->sparsePattern_ODE = copySparsePattern(jacobian->sparsePattern, jacobian->sizeRows, useInternal);
   gbfData->sparsePattern_NLS = sparsePatternWithDiagonal(jacobian->sparsePattern, jacobian->sizeRows,
@@ -295,14 +294,15 @@ void updateSparsePattern_GBODEF(DATA* data, DATA_GBODE* gbData)
   DATA_GBODEF *gbfData = gbData->gbfData;
   SPARSE_PATTERN *fullPattern = data->simulationInfo->analyticJacobians[data->callback->INDEX_JAC_A].sparsePattern;
 
+  const modelica_boolean useInternal = gbfData->nlsSolverMethod == GB_NLS_INTERNAL || gbfData->type == GM_TYPE_ROSENBROCK;
+
   reduceSparsePattern(fullPattern, gbData->nStates, gbfData->sparsePattern_ODE, gbData->fastStatesIdx, gbData->nFastStates, gbfData->sparseWork);
-  if (gbfData->nlsSolverMethod == GB_NLS_INTERNAL)
-  {
+
+  if (useInternal) {
     colorSparsePattern(gbfData->sparsePattern_ODE, gbData->nFastStates, gbData->nFastStates, 1, gbfData->sparseWork);
   }
 
-  sparsePatternWithDiagonal(gbfData->sparsePattern_ODE, gbData->nFastStates, gbfData->sparsePattern_NLS,
-                            gbfData->sparseWork, gbfData->nlsSolverMethod != GB_NLS_INTERNAL, FALSE);
+  sparsePatternWithDiagonal(gbfData->sparsePattern_ODE, gbData->nFastStates, gbfData->sparsePattern_NLS, gbfData->sparseWork, !useInternal, FALSE);
 
   printSparseStructure(gbfData->sparsePattern_NLS, gbData->nFastStates, gbData->nFastStates, OMC_LOG_GBODE_V, "sparsePattern_MR");
 }
