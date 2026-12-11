@@ -46,13 +46,9 @@ simulate(nonlinearSolverTests.bug_2841, stopTime=0.0, simflags="-lv=LOG_INIT_V,L
 // |                 | |       | | | [ 2]                              x  =            50000		 nom =           100000
 // LOG_NLS_V         | info    | Start solving Non-Linear System 7 (size 2) at time 0 with Mixed (Newton/Homotopy) Solver
 // |                 | |       | | System values [2-dim]
-// |                 | |       | | |            5e-06            50000
-// |                 | |       | | Nominal values [2-dim]
-// |                 | |       | | |            1e-05           100000
-// |                 | |       | | Scaling values [3-dim]
-// |                 | |       | | |            1e-05           100000                1
+// |                 | |       | | |              0.5              0.5
 // |                 | |       | | x0 [2-dim]
-// |                 | |       | | |            5e-06            50000
+// |                 | |       | | |              0.5              0.5
 // |                 | |       | | indRow: [2-dim]
 // |                 | |       | | | 0 1
 // |                 | |       | | indCol: [3-dim]
@@ -65,181 +61,179 @@ simulate(nonlinearSolverTests.bug_2841, stopTime=0.0, simflags="-lv=LOG_INIT_V,L
 // |                 | |       | | maximum number of function evaluation:  200
 // |                 | |       | | nls status
 // |                 | |       | | | variables
-// |                 | |       | | | [ 1]                              y  =            5e-06		 nom =            1e-05		 min =  -1.7976931e+308		 max =   1.7976931e+308
-// |                 | |       | | | [ 2]                              x  =            50000		 nom =           100000		 min =  -1.7976931e+308		 max =   1.7976931e+308
+// |                 | |       | | | [ 1]                              y  =              0.5		 nom =                1		 min =             -inf		 max =              inf
+// |                 | |       | | | [ 2]                              x  =              0.5		 nom =                1		 min =  -1.7976931e+303		 max =   1.7976931e+303
 // |                 | |       | | Iteration: 1
 // |                 | |       | | newton step
 // |                 | |       | | | variables
-// |                 | |       | | | [ 1]                              y  =   -1.7012708e-07		 step =   -5.1701271e-06		 old =            5e-06
-// |                 | |       | | | [ 2]                              x  =       -205103.81		 step =       -255103.81		 old =            50000
-// |                 | |       | | Need to damp, grad_f =   -4.3608668960e+00
-// |                 | |       | | Need to damp, error_f =    1.4766290827e+00
+// |                 | |       | | | [ 1]                              y  =     -0.017012708		 step =      -0.51701271		 old =              0.5
+// |                 | |       | | | [ 2]                              x  =       -2.0510381		 step =       -2.5510381		 old =              0.5
+// |                 | |       | | Need to damp, grad_f =   -1.1538654888e+01
+// |                 | |       | | Need to damp, error_f =    2.4019424315e+00
 // |                 | |       | | Need to damp this!! lambda1 =    1.0000000000e+00
-// |                 | |       | | Need to damp, error_f1 =    1.4962663898e+00
-// |                 | |       | | Need to damp, forced error =    1.7443467584e+00
+// |                 | |       | | Need to damp, error_f1 =    1.8402734012e+00
+// |                 | |       | | Need to damp, forced error =    4.6154619554e+00
 // |                 | |       | | function values: [2-dim]
-// |                 | |       | | |       -1.1300587       0.98070403
+// |                 | |       | | |      -0.75337248        1.6789985
 // |                 | |       | | scaled function values: [2-dim]
-// |                 | |       | | |      -0.56502936        1.2592489
+// |                 | |       | | |      -0.75337248        1.6789985
 // |                 | |       | | error measurements:
-// |                 | |       | | delta_x        =   2.5510381250e+05
+// |                 | |       | | delta_x        =   2.6029017761e+00
 // |                 | |       | | delta_x_scaled =   2.6029017761e+00
 // |                 | |       | | newtonXTol          =   1.0000000000e-12
-// |                 | |       | | error_f        =   1.4962663898e+00
-// |                 | |       | | error_f_scaled =   1.3802050509e+00
+// |                 | |       | | error_f        =   1.8402734012e+00
+// |                 | |       | | error_f_scaled =   1.8402734012e+00
 // |                 | |       | | newtonFTol          =   1.0000000000e-12
 // |                 | |       | | Iteration: 2
 // |                 | |       | | newton step
 // |                 | |       | | | variables
-// |                 | |       | | | [ 1]                              y  =    1.0588367e-06		 step =    1.2289638e-06		 old =   -1.7012708e-07
-// |                 | |       | | | [ 2]                              x  =       -46310.553		 step =        158793.26		 old =       -205103.81
-// |                 | |       | | Need to damp, grad_f =   -4.4776262184e+00
-// |                 | |       | | Need to damp, error_f =    1.4962663898e+00
+// |                 | |       | | | [ 1]                              y  =       0.10588367		 step =       0.12289638		 old =     -0.017012708
+// |                 | |       | | | [ 2]                              x  =      -0.46310553		 step =        1.5879326		 old =       -2.0510381
+// |                 | |       | | Need to damp, grad_f =   -6.7732123822e+00
+// |                 | |       | | Need to damp, error_f =    1.8402734012e+00
 // |                 | |       | | Need to damp this!! lambda1 =    1.0000000000e+00
-// |                 | |       | | Need to damp, error_f1 =    9.6161691115e-01
-// |                 | |       | | Need to damp, forced error =    1.7910504874e+00
+// |                 | |       | | Need to damp, error_f1 =    1.0329393667e+00
+// |                 | |       | | Need to damp, forced error =    2.7092849529e+00
 // |                 | |       | | function values: [2-dim]
-// |                 | |       | | |      -0.81295855      -0.51361997
+// |                 | |       | | |      -0.54197237       -0.8793348
 // |                 | |       | | scaled function values: [2-dim]
-// |                 | |       | | |       -0.1063414       -0.1028369
+// |                 | |       | | |      -0.54197237       -0.8793348
 // |                 | |       | | error measurements:
-// |                 | |       | | delta_x        =   1.5879325945e+05
+// |                 | |       | | delta_x        =   1.5926812124e+00
 // |                 | |       | | delta_x_scaled =   1.5926812124e+00
 // |                 | |       | | newtonXTol          =   1.0000000000e-12
-// |                 | |       | | error_f        =   9.6161691115e-01
-// |                 | |       | | error_f_scaled =   1.4793215481e-01
+// |                 | |       | | error_f        =   1.0329393667e+00
+// |                 | |       | | error_f_scaled =   1.0329393667e+00
 // |                 | |       | | newtonFTol          =   1.0000000000e-12
 // |                 | |       | | Iteration: 3
 // |                 | |       | | newton step
 // |                 | |       | | | variables
-// |                 | |       | | | [ 1]                              y  =    4.8481624e-06		 step =    3.7893257e-06		 old =    1.0588367e-06
-// |                 | |       | | | [ 2]                              x  =       -85181.842		 step =       -38871.289		 old =       -46310.553
-// |                 | |       | | Need to damp, grad_f =   -1.8494141676e+00
-// |                 | |       | | Need to damp, error_f =    9.6161691115e-01
+// |                 | |       | | | [ 1]                              y  =       0.48481624		 step =       0.37893257		 old =       0.10588367
+// |                 | |       | | | [ 2]                              x  =      -0.85181842		 step =      -0.38871289		 old =      -0.46310553
+// |                 | |       | | Need to damp, grad_f =   -2.1339274706e+00
+// |                 | |       | | Need to damp, error_f =    1.0329393667e+00
 // |                 | |       | | Need to damp this!! lambda1 =    1.0000000000e+00
-// |                 | |       | | Need to damp, error_f1 =    8.9282194723e-01
-// |                 | |       | | Need to damp, forced error =    7.3976566705e-01
-// |                 | |       | | Need to damp this!! lambda2 =    5.3704647184e-01
-// |                 | |       | | Need to damp, error_f2 =    2.4573839117e-01
+// |                 | |       | | Need to damp, error_f1 =    7.4807383255e-01
+// |                 | |       | | Need to damp, forced error =    8.5357098822e-01
 // |                 | |       | | function values: [2-dim]
-// |                 | |       | | |      -0.17461754      -0.17290481
+// |                 | |       | | |        0.5635425       0.49196982
 // |                 | |       | | scaled function values: [2-dim]
-// |                 | |       | | |     -0.081575501      -0.13029728
+// |                 | |       | | |        0.5635425       0.49196982
 // |                 | |       | | error measurements:
-// |                 | |       | | delta_x        =   3.8871288659e+04
+// |                 | |       | | delta_x        =   5.4285136346e-01
 // |                 | |       | | delta_x_scaled =   5.4285136346e-01
 // |                 | |       | | newtonXTol          =   1.0000000000e-12
-// |                 | |       | | error_f        =   2.4573839117e-01
-// |                 | |       | | error_f_scaled =   1.5372684717e-01
+// |                 | |       | | error_f        =   7.4807383255e-01
+// |                 | |       | | error_f_scaled =   7.4807383255e-01
 // |                 | |       | | newtonFTol          =   1.0000000000e-12
 // |                 | |       | | Iteration: 4
 // |                 | |       | | newton step
 // |                 | |       | | | variables
-// |                 | |       | | | [ 1]                              y  =    3.3408112e-06		 step =    2.4693046e-07		 old =    3.0938807e-06
-// |                 | |       | | | [ 2]                              x  =       -77891.638		 step =       -10705.397		 old =       -67186.241
-// |                 | |       | | Need to damp, grad_f =   -1.2077471379e-01
-// |                 | |       | | Need to damp, error_f =    2.4573839117e-01
+// |                 | |       | | | [ 1]                              y  =        0.3579017		 step =      -0.12691455		 old =       0.48481624
+// |                 | |       | | | [ 2]                              x  =      -0.78242489		 step =      0.069393528		 old =      -0.85181842
+// |                 | |       | | Need to damp, grad_f =   -1.1192289179e+00
+// |                 | |       | | Need to damp, error_f =    7.4807383255e-01
 // |                 | |       | | Need to damp this!! lambda1 =    1.0000000000e+00
-// |                 | |       | | Need to damp, error_f1 =    1.9741282299e-02
-// |                 | |       | | Need to damp, forced error =    4.8309885515e-02
+// |                 | |       | | Need to damp, error_f1 =    9.9945865329e-02
+// |                 | |       | | Need to damp, forced error =    4.4769156716e-01
 // |                 | |       | | function values: [2-dim]
-// |                 | |       | | |       0.01676503      0.010423627
+// |                 | |       | | |      0.079627489      0.060403965
 // |                 | |       | | scaled function values: [2-dim]
-// |                 | |       | | |     0.0038820924     0.0051030272
+// |                 | |       | | |      0.079627489      0.060403965
 // |                 | |       | | error measurements:
-// |                 | |       | | delta_x        =   1.0705396718e+04
-// |                 | |       | | delta_x_scaled =   1.0986490978e-01
+// |                 | |       | | delta_x        =   1.4464703193e-01
+// |                 | |       | | delta_x_scaled =   1.4464703193e-01
 // |                 | |       | | newtonXTol          =   1.0000000000e-12
-// |                 | |       | | error_f        =   1.9741282299e-02
-// |                 | |       | | error_f_scaled =   6.4118271551e-03
+// |                 | |       | | error_f        =   9.9945865329e-02
+// |                 | |       | | error_f_scaled =   9.9945865329e-02
 // |                 | |       | | newtonFTol          =   1.0000000000e-12
 // |                 | |       | | Iteration: 5
 // |                 | |       | | newton step
 // |                 | |       | | | variables
-// |                 | |       | | | [ 1]                              y  =     3.312016e-06		 step =   -2.8795153e-08		 old =    3.3408112e-06
-// |                 | |       | | | [ 2]                              x  =       -77392.651		 step =        498.98725		 old =       -77891.638
-// |                 | |       | | Need to damp, grad_f =   -7.7943645363e-04
-// |                 | |       | | Need to damp, error_f =    1.9741282299e-02
+// |                 | |       | | | [ 1]                              y  =       0.33200574		 step =     -0.025895958		 old =        0.3579017
+// |                 | |       | | | [ 2]                              x  =       -0.7739786		 step =     0.0084462871		 old =      -0.78242489
+// |                 | |       | | Need to damp, grad_f =   -1.9978351993e-02
+// |                 | |       | | Need to damp, error_f =    9.9945865329e-02
 // |                 | |       | | Need to damp this!! lambda1 =    1.0000000000e+00
-// |                 | |       | | Need to damp, error_f1 =    1.1072572859e-04
-// |                 | |       | | Need to damp, forced error =    3.1177458145e-04
+// |                 | |       | | Need to damp, error_f1 =    2.6014518501e-03
+// |                 | |       | | Need to damp, forced error =    7.9913407971e-03
 // |                 | |       | | function values: [2-dim]
-// |                 | |       | | |    0.00010009472    4.7341682e-05
+// |                 | |       | | |      0.002258025     0.0012918494
 // |                 | |       | | scaled function values: [2-dim]
-// |                 | |       | | |    1.9715336e-05    1.9548009e-05
+// |                 | |       | | |      0.002258025     0.0012918494
 // |                 | |       | | error measurements:
-// |                 | |       | | delta_x        =   4.9898724582e+02
-// |                 | |       | | delta_x_scaled =   5.7611141106e-03
+// |                 | |       | | delta_x        =   2.7238582589e-02
+// |                 | |       | | delta_x_scaled =   2.7238582589e-02
 // |                 | |       | | newtonXTol          =   1.0000000000e-12
-// |                 | |       | | error_f        =   1.1072572859e-04
-// |                 | |       | | error_f_scaled =   2.7763630140e-05
+// |                 | |       | | error_f        =   2.6014518501e-03
+// |                 | |       | | error_f_scaled =   2.6014518501e-03
 // |                 | |       | | newtonFTol          =   1.0000000000e-12
 // |                 | |       | | Iteration: 6
 // |                 | |       | | newton step
 // |                 | |       | | | variables
-// |                 | |       | | | [ 1]                              y  =    3.3118158e-06		 step =   -2.0020165e-10		 old =     3.312016e-06
-// |                 | |       | | | [ 2]                              x  =       -77390.689		 step =        1.9617465		 old =       -77392.651
-// |                 | |       | | Need to damp, grad_f =   -2.4520373942e-08
-// |                 | |       | | Need to damp, error_f =    1.1072572859e-04
+// |                 | |       | | | [ 1]                              y  =       0.33118226		 step =   -0.00082347467		 old =       0.33200574
+// |                 | |       | | | [ 2]                              x  =      -0.77390677		 step =    7.1826993e-05		 old =       -0.7739786
+// |                 | |       | | Need to damp, grad_f =   -1.3535103457e-05
+// |                 | |       | | Need to damp, error_f =    2.6014518501e-03
 // |                 | |       | | Need to damp this!! lambda1 =    1.0000000000e+00
-// |                 | |       | | Need to damp, error_f1 =    3.3977700044e-09
-// |                 | |       | | Need to damp, forced error =    9.8081495767e-09
+// |                 | |       | | Need to damp, error_f1 =    1.8464954547e-06
+// |                 | |       | | Need to damp, forced error =    5.4140413829e-06
 // |                 | |       | | function values: [2-dim]
-// |                 | |       | | |    3.1818099e-09    1.1920263e-09
+// |                 | |       | | |    1.7527755e-06    5.8079573e-07
 // |                 | |       | | scaled function values: [2-dim]
-// |                 | |       | | |    6.3385048e-10    4.9722581e-10
+// |                 | |       | | |    1.7527755e-06    5.8079573e-07
 // |                 | |       | | error measurements:
-// |                 | |       | | delta_x        =   1.9617464993e+00
-// |                 | |       | | delta_x_scaled =   2.8029483704e-05
+// |                 | |       | | delta_x        =   8.2660126455e-04
+// |                 | |       | | delta_x_scaled =   8.2660126455e-04
 // |                 | |       | | newtonXTol          =   1.0000000000e-12
-// |                 | |       | | error_f        =   3.3977700044e-09
-// |                 | |       | | error_f_scaled =   8.0560532423e-10
+// |                 | |       | | error_f        =   1.8464954547e-06
+// |                 | |       | | error_f_scaled =   1.8464954547e-06
 // |                 | |       | | newtonFTol          =   1.0000000000e-12
 // |                 | |       | | Iteration: 7
 // |                 | |       | | newton step
 // |                 | |       | | | variables
-// |                 | |       | | | [ 1]                              y  =    3.3118158e-06		 step =   -6.9084721e-15		 old =    3.3118158e-06
-// |                 | |       | | | [ 2]                              x  =       -77390.689		 step =    4.0495536e-05		 old =       -77390.689
-// |                 | |       | | Need to damp, grad_f =   -2.3089682006e-17
-// |                 | |       | | Need to damp, error_f =    3.3977700044e-09
+// |                 | |       | | | [ 1]                              y  =       0.33118158		 step =   -6.8313601e-07		 old =       0.33118226
+// |                 | |       | | | [ 2]                              x  =      -0.77390689		 step =   -1.1669892e-07		 old =      -0.77390677
+// |                 | |       | | Need to damp, grad_f =   -6.8190909288e-12
+// |                 | |       | | Need to damp, error_f =    1.8464954547e-06
 // |                 | |       | | Need to damp this!! lambda1 =    1.0000000000e+00
-// |                 | |       | | Need to damp, error_f1 =    3.1401849174e-16
-// |                 | |       | | Need to damp, forced error =    9.2358728024e-18
+// |                 | |       | | Need to damp, error_f1 =    8.8768020247e-13
+// |                 | |       | | Need to damp, forced error =    2.7276363715e-12
 // |                 | |       | | function values: [2-dim]
-// |                 | |       | | |    -2.220446e-16     2.220446e-16
+// |                 | |       | | |    8.8580994e-13   -5.7592405e-14
 // |                 | |       | | scaled function values: [2-dim]
-// |                 | |       | | |   -4.4236473e-17    9.2625352e-17
+// |                 | |       | | |    8.8580994e-13   -5.7592405e-14
 // |                 | |       | | error measurements:
-// |                 | |       | | delta_x        =   4.0495535620e-05
-// |                 | |       | | delta_x_scaled =   8.0078630793e-10
+// |                 | |       | | delta_x        =   6.9303206509e-07
+// |                 | |       | | delta_x_scaled =   6.9303206509e-07
 // |                 | |       | | newtonXTol          =   1.0000000000e-12
-// |                 | |       | | error_f        =   3.1401849174e-16
-// |                 | |       | | error_f_scaled =   1.0264658517e-16
+// |                 | |       | | error_f        =   8.8768020247e-13
+// |                 | |       | | error_f_scaled =   8.8768020247e-13
 // |                 | |       | | newtonFTol          =   1.0000000000e-12
 // |                 | |       | | Iteration: 8
 // |                 | |       | | newton step
 // |                 | |       | | | variables
-// |                 | |       | | | [ 1]                              y  =    3.3118158e-06		 step =    1.0128523e-21		 old =    3.3118158e-06
-// |                 | |       | | | [ 2]                              x  =       -77390.689		 step =    1.8507054e-11		 old =       -77390.689
-// |                 | |       | | Need to damp, grad_f =   -1.9721522631e-31
-// |                 | |       | | Need to damp, error_f =    3.1401849174e-16
+// |                 | |       | | | [ 1]                              y  =       0.33118158		 step =   -3.8090115e-13		 old =       0.33118158
+// |                 | |       | | | [ 2]                              x  =      -0.77390689		 step =   -2.0231404e-13		 old =      -0.77390689
+// |                 | |       | | Need to damp, grad_f =   -1.5759522837e-24
+// |                 | |       | | Need to damp, error_f =    8.8768020247e-13
 // |                 | |       | | Need to damp this!! lambda1 =    1.0000000000e+00
-// |                 | |       | | Need to damp, error_f1 =    1.1102230246e-16
-// |                 | |       | | Need to damp, forced error =    7.8886090522e-32
+// |                 | |       | | Need to damp, error_f1 =    2.0397623639e-16
+// |                 | |       | | Need to damp, forced error =    6.3038091349e-25
 // |                 | |       | | function values: [2-dim]
-// |                 | |       | | |                0    -1.110223e-16
+// |                 | |       | | |   -7.4014868e-17   -1.9007394e-16
 // |                 | |       | | scaled function values: [2-dim]
-// |                 | |       | | |                0   -4.6312676e-17
+// |                 | |       | | |   -7.4014868e-17   -1.9007394e-16
 // |                 | |       | | error measurements:
-// |                 | |       | | delta_x        =   1.8507053949e-11
-// |                 | |       | | delta_x_scaled =   2.1097346534e-16
+// |                 | |       | | delta_x        =   4.3129648013e-13
+// |                 | |       | | delta_x_scaled =   4.3129648013e-13
 // |                 | |       | | newtonXTol          =   1.0000000000e-12
-// |                 | |       | | error_f        =   1.1102230246e-16
-// |                 | |       | | error_f_scaled =   4.6312676255e-17
+// |                 | |       | | error_f        =   2.0397623639e-16
+// |                 | |       | | error_f_scaled =   2.0397623639e-16
 // |                 | |       | | newtonFTol          =   1.0000000000e-12
 // LOG_NLS           | info    | | Solution status: SOLVED
 // |                 | |       | | |  number of iterations           : 8
-// |                 | |       | | |  number of function evaluations : 10
+// |                 | |       | | |  number of function evaluations : 11
 // |                 | |       | | |  number of jacobian evaluations : 8
 // |                 | |       | | | solution values:
 // |                 | |       | | | [ 1]                              y  =    3.3118158e-06
@@ -259,20 +253,11 @@ simulate(nonlinearSolverTests.bug_2841, stopTime=0.0, simflags="-lv=LOG_INIT_V,L
 // |                 | |       | | initial variable values:
 // |                 | |       | | | [ 1]                              x  =       -77390.689		 nom =           100000
 // |                 | |       | | | [ 2]                              y  =    3.3118158e-06		 nom =            1e-05
-// LOG_NLS_V         | info    | Start solving Non-Linear System 18 (size 2) at time 0 with Mixed (Newton/Homotopy) Solver
-// |                 | |       | | System values [2-dim]
-// |                 | |       | | |       -77390.689    3.3118158e-06
-// |                 | |       | | Nominal values [2-dim]
-// |                 | |       | | |           100000            1e-05
-// |                 | |       | | Scaling values [3-dim]
-// |                 | |       | | |           100000            1e-05                1
-// |                 | |       | | x0 [2-dim]
-// |                 | |       | | |       -77390.689    3.3118158e-06
-// |                 | |       | | regular initial point!!!
+// LOG_NLS_V         | info    | The start point solves non-linear system 18.
 // LOG_NLS           | info    | | Solution status: SOLVED
 // |                 | |       | | |  number of iterations           : 0
 // |                 | |       | | |  number of function evaluations : 1
-// |                 | |       | | |  number of jacobian evaluations : 0
+// |                 | |       | | |  number of jacobian evaluations : 1
 // |                 | |       | | | solution values:
 // |                 | |       | | | [ 1]                              x  =       -77390.689
 // |                 | |       | | | [ 2]                              y  =    3.3118158e-06
@@ -281,20 +266,11 @@ simulate(nonlinearSolverTests.bug_2841, stopTime=0.0, simflags="-lv=LOG_INIT_V,L
 // |                 | |       | | initial variable values:
 // |                 | |       | | | [ 1]                              x  =       -77390.689		 nom =           100000
 // |                 | |       | | | [ 2]                              y  =    3.3118158e-06		 nom =            1e-05
-// LOG_NLS_V         | info    | Start solving Non-Linear System 18 (size 2) at time 0 with Mixed (Newton/Homotopy) Solver
-// |                 | |       | | System values [2-dim]
-// |                 | |       | | |       -77390.689    3.3118158e-06
-// |                 | |       | | Nominal values [2-dim]
-// |                 | |       | | |           100000            1e-05
-// |                 | |       | | Scaling values [3-dim]
-// |                 | |       | | |           100000            1e-05                1
-// |                 | |       | | x0 [2-dim]
-// |                 | |       | | |       -77390.689    3.3118158e-06
-// |                 | |       | | regular initial point!!!
+// LOG_NLS_V         | info    | The start point solves non-linear system 18.
 // LOG_NLS           | info    | | Solution status: SOLVED
 // |                 | |       | | |  number of iterations           : 0
 // |                 | |       | | |  number of function evaluations : 2
-// |                 | |       | | |  number of jacobian evaluations : 0
+// |                 | |       | | |  number of jacobian evaluations : 2
 // |                 | |       | | | solution values:
 // |                 | |       | | | [ 1]                              x  =       -77390.689
 // |                 | |       | | | [ 2]                              y  =    3.3118158e-06

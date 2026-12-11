@@ -50,7 +50,7 @@ typedef struct DATA_TOTALPIVOT
 
 int allocateTotalPivotData(int size, void** voiddata);
 int freeTotalPivotData(void** data);
-int solveTotalPivot(DATA *data, threadData_t *threadData, int sysNumber, double* aux_x);
+int solveTotalPivot(DATA *data, threadData_t *threadData, int sysNumber, double* aux_x, const SCALING_DATA *scaled);
 
 #endif
 

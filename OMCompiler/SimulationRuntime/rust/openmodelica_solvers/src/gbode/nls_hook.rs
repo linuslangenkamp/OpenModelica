@@ -1,4 +1,4 @@
-//! C's `solveNLS` for `-gbnls=kinsol`, `experimental-kinsol` and `newton`, which
+//! C's `solveNLS` for `-gbnls=kinsol` and `newton`, which
 //! `openmodelica_nls` (a dependent of this crate) registers with [`set_nls_hook`].
 
 use alloc::vec;

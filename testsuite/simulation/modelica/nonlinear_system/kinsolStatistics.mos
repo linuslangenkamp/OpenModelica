@@ -33,12 +33,12 @@ getErrorString();
 // |                 | |       | | |  number of calls                : 1
 // |                 | |       | | |  number of iterations           : 21
 // |                 | |       | | |  number of function evaluations : 52
-// |                 | |       | | |  number of jacobian evaluations : 4
+// |                 | |       | | |  number of jacobian evaluations : 3
 // |                 | |       | | Non-linear system 14 of size 2 solver statistics:
 // |                 | |       | | |  number of calls                : 4
 // |                 | |       | | |  number of iterations           : 3
 // |                 | |       | | |  number of function evaluations : 7
-// |                 | |       | | |  number of jacobian evaluations : 3
+// |                 | |       | | |  number of jacobian evaluations : 4
 // true
 // ""
 // endResult

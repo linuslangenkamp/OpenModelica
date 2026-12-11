@@ -2,7 +2,7 @@
 //! homotopy / MINPACK solvers every `SES_NONLINEAR` system is put through.
 //!
 //! Port of `nonlinearSystem.c`, `nonlinearSolverHomotopy.c`, `nonlinearSolverHybrd.c`
-//! and `nonlinearSolverNewton.c`, with `kinsolSolver.c` / `kinsol_b.c` in
+//! and `nonlinearSolverNewton.c`, with `kinsolSolver.c` in
 //! [`kinsol`], `newton_diagnostics.c` in [`newton_diagnostics`] and the
 //! `-nlsJacTest` / `LOG_NLS_SVD` reports in [`jacobian_analysis`].
 //!
@@ -136,8 +136,9 @@ pub mod host {
         GUESS_WRITE.store(f as usize, Ordering::Relaxed);
     }
 
-    // Only the KINSOL path reaches these.
+    // For `-saveInitialGuess_system` / `-stopAtSystem`, which no solver calls yet.
     #[cfg(sundials)]
+    #[allow(dead_code)]
     pub(super) fn note_runtime_error_flag() {
         let p = NOTE_ERROR_FLAG.load(Ordering::Relaxed);
         if p != 0 {
@@ -146,8 +147,9 @@ pub mod host {
         }
     }
 
-    // Only the KINSOL path reaches these.
+    // For `-saveInitialGuess_system` / `-stopAtSystem`, which no solver calls yet.
     #[cfg(sundials)]
+    #[allow(dead_code)]
     pub(super) fn take_initial_guess_request(eq_index: u32) -> Option<(alloc::string::String, alloc::string::String)> {
         let p = GUESS_REQUEST.load(Ordering::Relaxed);
         if p == 0 {
@@ -157,8 +159,9 @@ pub mod host {
         f(eq_index)
     }
 
-    // Only the KINSOL path reaches these.
+    // For `-saveInitialGuess_system` / `-stopAtSystem`, which no solver calls yet.
     #[cfg(sundials)]
+    #[allow(dead_code)]
     pub(super) fn write_initial_guess(file: &str) -> Result<(), alloc::string::String> {
         let p = GUESS_WRITE.load(Ordering::Relaxed);
         if p == 0 {
@@ -291,8 +294,6 @@ pub struct NlsRequest<'a> {
     /// The values the unknowns held on entry, which a retry restarts from.
     pub warm: &'a [f64],
     pub positive_nominal: &'a [f64],
-    /// C's `nlsxOld`, the newest stored solution at or before `time`.
-    pub old_values: &'a [f64],
     pub eq_index: u32,
     pub time: f64,
     pub has_jacobian: bool,
@@ -309,16 +310,12 @@ pub struct NlsRequest<'a> {
 /// runtime's own pattern buffers and cached handle, so they live with it.
 ///
 /// A runtime that has neither says so through [`NlsBackend::has_sparse`] /
-/// [`NlsBackend::has_kinsol`] and every system takes the dense ladder, whatever
+/// [`NlsBackend::has_kinsol_dense`] and every system takes the dense ladder, whatever
 /// its sparsity pattern says: the two are alternatives to that ladder, not stages
 /// ahead of it, so a default that merely failed would fail the system.
 pub trait NlsBackend {
     /// Whether [`NlsBackend::solve_sparse`] is a solver rather than the default.
     fn has_sparse(&self) -> bool {
-        false
-    }
-    /// The same for [`NlsBackend::solve_kinsol_dense`].
-    fn has_kinsol(&self) -> bool {
         false
     }
     /// Whether [`NlsBackend::solve_sparse`] also serves a system with no sparsity
@@ -331,22 +328,10 @@ pub trait NlsBackend {
     fn solve_sparse(
         &mut self,
         req: NlsRequest,
-        load_guess: &mut dyn FnMut(&mut [f64]),
         eval: &mut dyn FnMut(&[f64], &mut [f64]),
         jac: &mut dyn FnMut(&[f64], &mut [f64]),
     ) -> bool {
-        let _ = (req, load_guess, eval, jac);
-        false
-    }
-    /// C's `-nls=experimental-kinsol` on a system with no sparsity pattern.
-    fn solve_kinsol_dense(
-        &mut self,
-        req: NlsRequest,
-        load_guess: &mut dyn FnMut(&mut [f64]),
-        eval: &mut dyn FnMut(&[f64], &mut [f64]),
-        jac: &mut dyn FnMut(&[f64], &mut [f64]),
-    ) -> bool {
-        let _ = (req, load_guess, eval, jac);
+        let _ = (req, eval, jac);
         false
     }
 }
@@ -4276,7 +4261,7 @@ pub fn solve_nls(
     // whatever its model reads. `x` carries lambda too, as C's `residualFunc`
     // addresses `xloc[n]`.
     let m = n + usize::from(lambda_unknown);
-    let mut load_guess = |x: &mut [f64]| model.borrow_mut().load_guess(x);
+    let load_guess = |x: &mut [f64]| model.borrow_mut().load_guess(x);
 
     // Warm start: the current slot values (the fallback guess, and what is
     // restored on failure).
@@ -4372,7 +4357,7 @@ pub fn solve_nls(
         && match pick {
             // With neither `-nlss*` flag this is the codegen's own answer.
             Nls::Default => solverflags::nls_use_sparse(n, nnz as usize),
-            Nls::Kinsol | Nls::KinsolB => true,
+            Nls::Kinsol => true,
             _ => false,
         };
     // A dense solver over a CSC-emitting `jac`: C's `evalJacobian` with `isDense`.
@@ -4611,30 +4596,7 @@ pub fn solve_nls(
                 // O(n^3) per step, which is what the sparse choice exists to avoid.
                 // `start_point` below is C's `xStart` (`discreteCall ? nlsx :
                 // nlsxExtrapolation`), which every solver starts its first try from.
-                let converged = if !sparse && pick == Nls::KinsolB && backend.has_kinsol() {
-                    // C hands *every* system to the selected solver; without a sparsity
-                    // pattern `initKinsolMemory` takes its dense linear solver, and
-                    // KINSOL differences the Jacobian itself.
-                    backend.solve_kinsol_dense(
-                        NlsRequest {
-                            n,
-                            x: &mut x,
-                            guess: &start_point,
-                            warm: &warm,
-                            positive_nominal,
-                            old_values: &nlsx_old,
-                            eq_index,
-                            time,
-                            has_jacobian: has_jac,
-                            colors,
-                            max: &max(),
-                            min: &min(),
-                        },
-                        &mut load_guess,
-                        &mut eval,
-                        &mut jaceval,
-                    )
-                } else if sparse || (pick == Nls::Kinsol && !lambda_unknown && backend.has_kinsol_dense()) {
+                let converged = if sparse || (pick == Nls::Kinsol && !lambda_unknown && backend.has_kinsol_dense()) {
                     backend.solve_sparse(
                         NlsRequest {
                             n,
@@ -4642,7 +4604,6 @@ pub fn solve_nls(
                             guess: &start_point,
                             warm: &warm,
                             positive_nominal,
-                            old_values: &nlsx_old,
                             eq_index,
                             time,
                             has_jacobian: has_jac,
@@ -4650,7 +4611,6 @@ pub fn solve_nls(
                             max: &max(),
                             min: &min(),
                         },
-                        &mut load_guess,
                         &mut eval,
                         &mut jaceval,
                     )

@@ -58,17 +58,13 @@ extern "C" {
 
 typedef enum SolverCaller {
     KINSOL_JAC_EVAL,
-    KINSOL_ENTRY_POINT,
-    KINSOL_B_JAC_EVAL,
-    KINSOL_B_ENTRY_POINT
+    KINSOL_ENTRY_POINT
 } SolverCaller;
 
 static inline const char* SolverCaller_toString(SolverCaller caller) {
     switch (caller) {
         case KINSOL_JAC_EVAL:     return "kinsol: Jacobian eval";
         case KINSOL_ENTRY_POINT:  return "kinsol: Kinsol entry point";
-        case KINSOL_B_JAC_EVAL:   return "experimental-kinsol: Jacobian eval";
-        case KINSOL_B_ENTRY_POINT:return "experimental-kinsol: Kinsol entry point";
         default:                  return "UNKNOWN_SOLVER_CALLER";
     }
 }
@@ -77,8 +73,6 @@ static inline const char* SolverCaller_callerString(SolverCaller caller) {
     switch (caller) {
         case KINSOL_JAC_EVAL:     return "kinsol";
         case KINSOL_ENTRY_POINT:  return "kinsol";
-        case KINSOL_B_JAC_EVAL:   return "experimental-kinsol";
-        case KINSOL_B_ENTRY_POINT:return "experimental-kinsol";
         default:                  return "UNKNOWN_SOLVER";
     }
 }

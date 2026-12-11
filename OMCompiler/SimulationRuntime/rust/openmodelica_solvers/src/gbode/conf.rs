@@ -15,7 +15,6 @@ use super::tableau_data::METHOD_NAMES;
 pub enum NlsMethod {
     Newton,
     Kinsol,
-    KinsolB,
     Internal,
 }
 
@@ -64,7 +63,6 @@ impl Interpolation {
 const NLS_NAMES: &[(&str, NlsMethod)] = &[
     ("newton", NlsMethod::Newton),
     ("kinsol", NlsMethod::Kinsol),
-    ("experimental-kinsol", NlsMethod::KinsolB),
     ("internal", NlsMethod::Internal),
 ];
 

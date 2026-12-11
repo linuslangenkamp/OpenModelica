@@ -43,8 +43,6 @@ pub enum Nls {
     Newton = 3,
     Mixed = 4,
     Homotopy = 5,
-    /// C's `NLS_KINSOL_B` (`kinsol_b.c`): KINSOL over an explicitly scaled system.
-    KinsolB = 6,
 }
 
 /// `-nlsLS`, the linear solver inside the nonlinear one. `Rsparse` is wasm-jit's
@@ -202,8 +200,7 @@ pub struct SimFlags {
     pub newton_jac_updates: Option<[i32; 4]>,
     /// `-noScaling`: KINSOL's variables and residuals unscaled.
     pub no_scaling: bool,
-    /// `-stopAtSystem`: `-nls=experimental-kinsol` fails the run once it has
-    /// solved this system.
+    /// `-stopAtSystem`: accepted as in C, where no solver reads it yet.
     pub stop_at_system: Option<i32>,
     /// `-deltaXSolver`: C's `numericalDifferentiationDeltaXsolver`, read through
     /// [`delta_x_solver`].
@@ -533,15 +530,7 @@ pub fn check(f: &SimFlags, cap: Capabilities) -> Result<(), String> {
     // Each solver library is linked on its own, so each is its own question --
     // the same one `Offer::With*` asks in the tables below.
     for (flag, name, have) in [
-        (
-            "nls",
-            match f.nls {
-                Some(Nls::Kinsol) => Some("kinsol"),
-                Some(Nls::KinsolB) => Some("experimental-kinsol"),
-                _ => None,
-            },
-            cap.kinsol,
-        ),
+        ("nls", (f.nls == Some(Nls::Kinsol)).then_some("kinsol"), cap.kinsol),
         ("nlsLS", (f.nls_ls == Some(NlsLs::Klu)).then_some("klu"), cap.klu),
         ("ls", (f.ls == Some(Ls::Klu)).then_some("klu"), cap.klu),
         ("ls", (f.ls == Some(Ls::Lis)).then_some("lis"), cap.lis),
@@ -1716,7 +1705,6 @@ const SOLVERS: &[Value<Solver>] = &[
 const NLS_VALUES: &[Value<Nls>] = &[
     ("hybrid", Nls::Hybrid, Offer::Always),
     ("kinsol", Nls::Kinsol, Offer::WithKinsol),
-    ("experimental-kinsol", Nls::KinsolB, Offer::WithKinsol),
     ("newton", Nls::Newton, Offer::Always),
     ("mixed", Nls::Mixed, Offer::Always),
     ("homotopy", Nls::Homotopy, Offer::Always),
@@ -1984,7 +1972,6 @@ mod tests {
             ("-ls=lis", "-ls=lis"),
             ("-lss=lis", "-lss=lis"),
             ("-nls=kinsol", "-nls=kinsol"),
-            ("-nls=experimental-kinsol", "-nls=experimental-kinsol"),
             ("-s=ida", "dassl"),
             ("-s=cvode", "dassl"),
             ("-s=gbode", "--simCodeTarget=C instead"),

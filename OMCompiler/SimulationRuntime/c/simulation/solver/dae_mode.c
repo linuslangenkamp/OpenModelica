@@ -34,6 +34,7 @@
 #include "dae_mode.h"
 #include "kinsolSolver.h"
 #include "nonlinearSystem.h"
+#include "scaling.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -222,7 +223,7 @@ NONLINEAR_SYSTEM_DATA* initDAEModeExplicitNLS(DATA *data, threadData_t *threadDa
   solverData = (struct dataSolver*) calloc(1, sizeof(struct dataSolver));
   nlsData->nlsMethod = NLS_KINSOL;
   nlsData->nlsLinearSolver = nlsData->sparsePattern ? NLS_LS_KLU : NLS_LS_DEFAULT;
-  solverData->ordinaryData = (void*) nlsKinsolAllocate(n, userData, FALSE, nlsData->sparsePattern != NULL);
+  solverData->ordinaryData = (void*) nlsKinsolAllocate(n, userData, FALSE, nlsData->sparsePattern);
   nlsData->solverData = solverData;
   return nlsData;
 }
@@ -238,6 +239,7 @@ void freeDAEModeExplicitNLS(NONLINEAR_SYSTEM_DATA *nlsData)
   if (!nlsData) {
     return;
   }
+  scalingFree(nlsData->scaled);
   solverData = (struct dataSolver*) nlsData->solverData;
   if (solverData) {
     nlsKinsolFree((NLS_KINSOL_DATA*) solverData->ordinaryData); /* and its NLS_USERDATA */

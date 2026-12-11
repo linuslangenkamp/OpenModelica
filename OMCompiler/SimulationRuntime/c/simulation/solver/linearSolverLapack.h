@@ -36,6 +36,9 @@
 
 typedef struct DATA_LAPACK
 {
+  double *factors;
+  double *rhs;
+  unsigned long revision;
   int *ipiv;  /* vector pivot values */
   int nrhs;   /* number of righthand sides*/
   int info;   /* output */
@@ -51,7 +54,7 @@ typedef struct DATA_LAPACK
 
 int allocateLapackData(int size, void** voiddata);
 int freeLapackData(void **data);
-int solveLapack(DATA *data, threadData_t *threadData, int sysNumber, double* aux_x);
+int solveLapack(DATA *data, threadData_t *threadData, int sysNumber, double* aux_x, const SCALING_DATA *scaled);
 
 #ifdef __cplusplus
 extern "C" {

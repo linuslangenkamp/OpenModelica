@@ -39,9 +39,9 @@
 #include "../arrayIndex.h"
 #include "solver_main.h"
 #include "kinsolSolver.h"
-#include "kinsol_b.h"
 #include "newtonIteration.h"
 #include "nonlinearSystem.h"
+#include "scaling.h"
 
 #include "../jacobian_util.h"
 #include "../../util/rtclock.h"
@@ -185,6 +185,7 @@ NONLINEAR_SYSTEM_DATA* allocNlsDataGB(threadData_t* threadData, const int size)
  */
 void freeNlsDataGB(NONLINEAR_SYSTEM_DATA* nlsData)
 {
+  scalingFree(nlsData->scaled);
   free(nlsData->nlsx);
   free(nlsData->nlsxExtrapolation);
   free(nlsData->nlsxOld);
@@ -295,18 +296,7 @@ NONLINEAR_SYSTEM_DATA* initRK_NLS_DATA(DATA* data, threadData_t* threadData, DAT
     } else {
       nlsData->nlsLinearSolver = NLS_LS_DEFAULT;
     }
-    solverData->ordinaryData = (void*) nlsKinsolAllocate(nlsData->size, nlsUserData, FALSE, !!nlsData->sparsePattern);
-    solverData->initHomotopyData = NULL;
-    nlsData->solverData = solverData;
-    break;
-  case GB_NLS_KINSOL_B:
-    nlsData->nlsMethod = NLS_KINSOL_B;
-    if (nlsData->sparsePattern) {
-      nlsData->nlsLinearSolver = NLS_LS_KLU;
-    } else {
-      nlsData->nlsLinearSolver = NLS_LS_DEFAULT;
-    }
-    solverData->ordinaryData = (void*) B_nlsKinsolAllocate(nlsData->size, nlsUserData, FALSE, !!nlsData->sparsePattern);
+    solverData->ordinaryData = (void*) nlsKinsolAllocate(nlsData->size, nlsUserData, FALSE, nlsData->sparsePattern);
     solverData->initHomotopyData = NULL;
     nlsData->solverData = solverData;
     break;
@@ -409,18 +399,7 @@ NONLINEAR_SYSTEM_DATA* initRK_NLS_DATA_MR(DATA* data, threadData_t* threadData, 
     } else {
       nlsData->nlsLinearSolver = NLS_LS_DEFAULT;
     }
-    solverData->ordinaryData = (void*) nlsKinsolAllocate(nlsData->size, nlsUserData, FALSE, !!nlsData->sparsePattern);
-    solverData->initHomotopyData = NULL;
-    nlsData->solverData = solverData;
-    break;
-  case GB_NLS_KINSOL_B:
-    nlsData->nlsMethod = NLS_KINSOL_B;
-    if (nlsData->sparsePattern) {
-      nlsData->nlsLinearSolver = NLS_LS_KLU;
-    } else {
-      nlsData->nlsLinearSolver = NLS_LS_DEFAULT;
-    }
-    solverData->ordinaryData = (void*) B_nlsKinsolAllocate(nlsData->size, nlsUserData, FALSE, !!nlsData->sparsePattern);
+    solverData->ordinaryData = (void*) nlsKinsolAllocate(nlsData->size, nlsUserData, FALSE, nlsData->sparsePattern);
     solverData->initHomotopyData = NULL;
     nlsData->solverData = solverData;
     break;
@@ -458,9 +437,6 @@ void freeRK_NLS_DATA(enum GB_NLS_METHOD method, NONLINEAR_SYSTEM_DATA* nlsData)
   case GB_NLS_KINSOL:
     nlsKinsolFree(dataSolver->ordinaryData);
     break;
-  case GB_NLS_KINSOL_B:
-    B_nlsKinsolFree(dataSolver->ordinaryData);
-    break;
   case GB_NLS_INTERNAL:
     gbInternalNlsFree(dataSolver->ordinaryData);
     break;
@@ -479,7 +455,7 @@ void freeRK_NLS_DATA(enum GB_NLS_METHOD method, NONLINEAR_SYSTEM_DATA* nlsData)
  * @param jacUpdate     Update of jacobian necessary (SUNFALSE => yes)
  * @param maxJacUpdate  Maximal number of constant jacobian
  */
-void set_kinsol_parameters(void* kin_mem, int numIter, int jacUpdate, int maxJacUpdate, double tolerance)
+void set_kinsol_parameters(void* kin_mem, int numIter, int jacUpdate, int maxJacUpdate)
 {
     int flag;
 
@@ -489,8 +465,6 @@ void set_kinsol_parameters(void* kin_mem, int numIter, int jacUpdate, int maxJac
     checkReturnFlag_SUNDIALS(flag, SUNDIALS_KIN_FLAG, "KINSetNoInitSetup");
     flag = KINSetMaxSetupCalls(kin_mem, maxJacUpdate);
     checkReturnFlag_SUNDIALS(flag, SUNDIALS_KIN_FLAG, "KINSetMaxSetupCalls");
-    flag = KINSetFuncNormTol(kin_mem, tolerance);
-    checkReturnFlag_SUNDIALS(flag, SUNDIALS_KIN_FLAG, "KINSetFuncNormTol");
 }
 
 /**
@@ -544,7 +518,6 @@ NLS_SOLVER_STATUS solveNLS_gb(DATA *data, threadData_t *threadData, NONLINEAR_SY
   // Debug nonlinear solution process
   rtclock_t clock;
   double cpu_time_used;
-  double newtonTol = fmax(newtonFTol, newtonXTol);
   double newtonMaxStepsValue = fmax(newtonMaxSteps, 10*nlsData->size);
 
   if (OMC_ACTIVE_STREAM(OMC_LOG_GBODE_NLS)) {
@@ -555,41 +528,41 @@ NLS_SOLVER_STATUS solveNLS_gb(DATA *data, threadData_t *threadData, NONLINEAR_SY
   {
     solved = gbInternalSolveNls(data, threadData, nlsData, gbData, solverData->ordinaryData);
   }
-  else if (method == GB_NLS_KINSOL || method == GB_NLS_KINSOL_B) {
+  else if (method == GB_NLS_KINSOL) {
+    NLS_USERDATA *userData = nlsData->userData;
+    userData->toleranceFactor = 1.0;
+    userData->reuseScaling = TRUE;
     // Get kinsol data object
-    void* kin_mem;
-    if (method == GB_NLS_KINSOL){
-       kin_mem = ((NLS_KINSOL_DATA*)solverData->ordinaryData)->kinsolMemory;
-    }
-    else {
-       kin_mem = ((B_NLS_KINSOL_DATA*)solverData->ordinaryData)->kinsolMemory;
-    }
+    void* kin_mem = ((NLS_KINSOL_DATA*)solverData->ordinaryData)->kinsolMemory;
     if (maxJacUpdate[0] > 0) {
-      set_kinsol_parameters(kin_mem, newtonMaxSteps, SUNTRUE, maxJacUpdate[0], newtonTol);
+      set_kinsol_parameters(kin_mem, newtonMaxSteps, SUNTRUE, maxJacUpdate[0]);
       solved = solveNLS(data, threadData, nlsData);
       if (OMC_ACTIVE_STREAM(OMC_LOG_GBODE_NLS)) get_kinsol_statistics(kin_mem);
     }
+    userData->reuseScaling = FALSE;
     if (!solved && maxJacUpdate[1] > 0) {
       if (maxJacUpdate[0] > 0)
         infoStreamPrint(OMC_LOG_GBODE_NLS, 0, "GBODE: Solution of NLS failed. Try with updated Jacobian.");
-      set_kinsol_parameters(kin_mem, newtonMaxStepsValue, SUNFALSE, maxJacUpdate[1], newtonTol);
+      set_kinsol_parameters(kin_mem, newtonMaxStepsValue, SUNFALSE, maxJacUpdate[1]);
       solved = solveNLS(data, threadData, nlsData);
       if (OMC_ACTIVE_STREAM(OMC_LOG_GBODE_NLS)) get_kinsol_statistics(kin_mem);
     }
     if (!solved && maxJacUpdate[2] > 0) {
       infoStreamPrint(OMC_LOG_GBODE_NLS, 0, "GBODE: Solution of NLS failed, Try with extrapolated start value.");
       memcpy(nlsData->nlsxExtrapolation, nlsData->nlsxOld,  nlsData->size*sizeof(modelica_real));
-      set_kinsol_parameters(kin_mem, newtonMaxStepsValue, SUNFALSE, maxJacUpdate[2], newtonTol);
+      set_kinsol_parameters(kin_mem, newtonMaxStepsValue, SUNFALSE, maxJacUpdate[2]);
       solved = solveNLS(data, threadData, nlsData);
       if (OMC_ACTIVE_STREAM(OMC_LOG_GBODE_NLS)) get_kinsol_statistics(kin_mem);
     }
     if (!solved && maxJacUpdate[3] > 0) {
       infoStreamPrint(OMC_LOG_STDOUT, 0, "GBODE: Solution of NLS failed, Try with less accuracy.");
       memcpy(nlsData->nlsxExtrapolation,    nlsData->nlsx, nlsData->size*sizeof(modelica_real));
-      set_kinsol_parameters(kin_mem, newtonMaxStepsValue, SUNFALSE, maxJacUpdate[3], 10*newtonTol);
+      userData->toleranceFactor = 10.0;
+      set_kinsol_parameters(kin_mem, newtonMaxStepsValue, SUNFALSE, maxJacUpdate[3]);
       solved = solveNLS(data, threadData, nlsData);
       if (OMC_ACTIVE_STREAM(OMC_LOG_GBODE_NLS)) get_kinsol_statistics(kin_mem);
     }
+    userData->toleranceFactor = 1.0;
   } else {
     solved = solveNLS(data, threadData, nlsData);
   }

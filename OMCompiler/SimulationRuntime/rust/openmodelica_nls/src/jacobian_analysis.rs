@@ -15,10 +15,6 @@ pub enum Caller {
     KinsolJacEval,
     #[allow(dead_code)]
     KinsolEntry,
-    #[allow(dead_code)]
-    KinsolBJacEval,
-    #[allow(dead_code)]
-    KinsolBEntry,
 }
 
 impl Caller {
@@ -26,7 +22,6 @@ impl Caller {
     fn solver(self) -> &'static str {
         match self {
             Caller::KinsolJacEval | Caller::KinsolEntry => "kinsol",
-            Caller::KinsolBJacEval | Caller::KinsolBEntry => "experimental-kinsol",
         }
     }
 
@@ -35,8 +30,6 @@ impl Caller {
         match self {
             Caller::KinsolJacEval => "kinsol: Jacobian eval",
             Caller::KinsolEntry => "kinsol: Kinsol entry point",
-            Caller::KinsolBJacEval => "experimental-kinsol: Jacobian eval",
-            Caller::KinsolBEntry => "experimental-kinsol: Kinsol entry point",
         }
     }
 }

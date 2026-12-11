@@ -382,12 +382,7 @@ impl nls::NlsBackend for CBackend<'_> {
     fn has_sparse(&self) -> bool {
         nls::kinsol::AVAILABLE
             && !self.colptr.is_empty()
-            && (self.sparse_format
-                || matches!(solverflags::nls(), solverflags::Nls::Kinsol | solverflags::Nls::KinsolB))
-    }
-
-    fn has_kinsol(&self) -> bool {
-        nls::kinsol::AVAILABLE
+            && (self.sparse_format || solverflags::nls() == solverflags::Nls::Kinsol)
     }
 
     fn has_kinsol_dense(&self) -> bool {
@@ -397,7 +392,6 @@ impl nls::NlsBackend for CBackend<'_> {
     fn solve_sparse(
         &mut self,
         req: nls::NlsRequest,
-        load_guess: &mut dyn FnMut(&mut [f64]),
         eval: &mut dyn FnMut(&[f64], &mut [f64]),
         jac: &mut dyn FnMut(&[f64], &mut [f64]),
     ) -> bool {
@@ -409,45 +403,18 @@ impl nls::NlsBackend for CBackend<'_> {
             max: req.max,
             min: req.min,
         };
-        nls::kinsol::solve_selected(
+        nls::kinsol::solve(
             self.handle,
             req.n,
             &pat,
             req.positive_nominal,
             req.guess,
-            req.old_values,
             req.x,
             req.eq_index,
             req.time,
             req.has_jacobian,
-            load_guess,
             eval,
             jac,
-        )
-    }
-
-    fn solve_kinsol_dense(
-        &mut self,
-        req: nls::NlsRequest,
-        load_guess: &mut dyn FnMut(&mut [f64]),
-        eval: &mut dyn FnMut(&[f64], &mut [f64]),
-        jac: &mut dyn FnMut(&[f64], &mut [f64]),
-    ) -> bool {
-        let start = req.x.to_vec();
-        nls::kinsol::b_solve(
-            self.handle,
-            req.n,
-            0,
-            None,
-            req.positive_nominal,
-            &start,
-            req.old_values,
-            req.x,
-            req.eq_index,
-            req.time,
-            load_guess,
-            eval,
-            req.has_jacobian.then_some(jac),
         )
     }
 }
@@ -776,10 +743,7 @@ pub extern "C" fn solve_nonlinear_system(data: *mut DATA, thread_data: *mut thre
     let csc = !sd.colptr.is_empty() && !sd.full_pattern && !lambda_unknown && has_jacobian;
     // C's `initKinsolMemory` on a system without a pattern: `nnz = size*size`, a
     // full CSC whose value order is the dense column-major one the model fills.
-    if sd.colptr.is_empty()
-        && !lambda_unknown
-        && matches!(solverflags::nls(), solverflags::Nls::Kinsol | solverflags::Nls::KinsolB)
-    {
+    if sd.colptr.is_empty() && !lambda_unknown && solverflags::nls() == solverflags::Nls::Kinsol {
         sd.colptr = (0..=size).map(|c| (c * size) as i32).collect();
         sd.rowidx = (0..size * size).map(|k| (k % size) as i32).collect();
         sd.pattern = sd.colptr.iter().chain(&sd.rowidx).map(|&v| v as u32).collect();
@@ -1087,7 +1051,7 @@ pub fn warn_once_unsupported_nls() {
     use core::sync::atomic::{AtomicBool, Ordering};
     static WARNED: AtomicBool = AtomicBool::new(false);
     if !nls::kinsol::AVAILABLE
-        && matches!(solverflags::nls(), solverflags::Nls::Kinsol | solverflags::Nls::KinsolB)
+        && solverflags::nls() == solverflags::Nls::Kinsol
         && !WARNED.swap(true, Ordering::Relaxed)
     {
         omclog::warning(

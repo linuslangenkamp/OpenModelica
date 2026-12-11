@@ -45,6 +45,7 @@
 #include "model_help.h"
 
 #include "linearSystem.h"
+#include "scaling.h"
 #include "linearSolverKlu.h"
 
 static void printMatrixCSC(int* Ap, int* Ai, double* Ax, int n);
@@ -68,9 +69,12 @@ int allocateKluData(int n_row, int n_col, int nz, void** voiddata)
   data->Ap = (int*) calloc((n_row+1),sizeof(int));
   data->Ai = (int*) calloc(nz,sizeof(int));
   data->Ax = (double*) calloc(nz,sizeof(double));
+  data->map = (unsigned int*) calloc(nz,sizeof(unsigned int));
+  data->pattern = NULL;
   data->work = (double*) calloc(n_col,sizeof(double));
 
   data->numberSolving = 0;
+  data->revision = 0;
   klu_defaults(&(data->common));
 
   *voiddata = (void*)data;
@@ -89,6 +93,7 @@ int freeKluData(void **voiddata)
   free(data->Ap);
   free(data->Ai);
   free(data->Ax);
+  free(data->map);
   free(data->work);
 
 
@@ -100,60 +105,36 @@ int freeKluData(void **voiddata)
   return 0;
 }
 
-/*! \fn getAnalyticalJacobian
- *
- *  function calculates analytical jacobian
- *
- *  \param [ref] [data]
- *  \param [in]  [sysNumber]
- *
- *  \author wbraun
- *
- */
-static void getAnalyticalJacobian(DATA* data, threadData_t *threadData,
-                                 LINEAR_SYSTEM_DATA* systemData)
+/* An assembled system is factorized as A^T, as by its former row-wise assembly:
+ * the pivots that KLU chooses for A can give much more fill-in. */
+static void setKluPattern(DATA_KLU *klu, const SPARSE_PATTERN *pattern, int n, modelica_boolean transpose)
 {
-  int i,j,l,nth;
-  JACOBIAN* jacobian = systemData->jacobian;
-  JACOBIAN* parentJacobian = systemData->parentJacobian;
-  const SPARSE_PATTERN* sp = jacobian->sparsePattern;
-
-  /* evaluate constant equations of Jacobian */
-  if (jacobian->constColEqns) {
-    jacobian->constColEqns(data, threadData, jacobian, parentJacobian);
-  }
-
-  /* evaluate Jacobian */
-  for (i = 0; i < sp->maxColors; i++) {
-    /* activate seed variable for the corresponding color */
-    for (j = 0; j < jacobian->sizeCols; j++)
-      if (sp->colorCols[j]-1 == i)
-        jacobian->seedVars[j] = 1.0;
-
-    /* Evaluate Jacobian column */
-    jacobian->evalColumn(data, threadData, jacobian, parentJacobian);
-
-    for (j = 0; j < jacobian->sizeCols; j++) {
-      if (sp->colorCols[j]-1 == i) {
-        for (nth = sp->leadindex[j]; nth < sp->leadindex[j+1]; nth++) {
-          l = sp->index[nth];
-          systemData->setAElement(j, l, -jacobian->resultVars[l], nth, systemData, threadData);
-        }
-        /* de-activate seed variable for the corresponding color */
-        jacobian->seedVars[j] = 0.0;
-      }
+  if (klu->symbolic)
+    klu_free_symbolic(&klu->symbolic, &klu->common);
+  if (klu->numeric)
+    klu_free_numeric(&klu->numeric, &klu->common);
+  klu->pattern = pattern;
+  memset(klu->Ap, 0, (n + 1) * sizeof(int));
+  for (int j = 0; j < n; j++)
+    for (unsigned int k = pattern->leadindex[j]; k < pattern->leadindex[j + 1]; k++)
+      klu->Ap[(transpose ? (int)pattern->index[k] : j) + 1]++;
+  for (int j = 0; j < n; j++)
+    klu->Ap[j + 1] += klu->Ap[j];
+  int *next = malloc(n * sizeof(int));
+  memcpy(next, klu->Ap, n * sizeof(int));
+  for (int j = 0; j < n; j++)
+    for (unsigned int k = pattern->leadindex[j]; k < pattern->leadindex[j + 1]; k++)
+    {
+      const int position = next[transpose ? (int)pattern->index[k] : j]++;
+      klu->Ai[position] = transpose ? j : (int)pattern->index[k];
+      klu->map[position] = k;
     }
-  }
+  free(next);
 }
 
-/*! \fn residual_wrapper for the residual function
- *
- */
 static int residual_wrapper(double* x, double* f, RESIDUAL_USERDATA* userData, int sysNumber)
 {
-  int iflag = 0;
-  userData->data->simulationInfo->linearSystemData[sysNumber].residualFunc(userData, x, f, &iflag);
-  return 0;
+  return scalingResidual(userData->data->simulationInfo->linearSystemData[sysNumber].scaled, x, f);
 }
 
 /*! \fn solve linear system with Klu method
@@ -164,7 +145,7 @@ static int residual_wrapper(double* x, double* f, RESIDUAL_USERDATA* userData, i
  *
  * author: wbraun
  */
-int solveKlu(DATA *data, threadData_t *threadData, int sysNumber, double* aux_x)
+int solveKlu(DATA *data, threadData_t *threadData, int sysNumber, double* aux_x, const SCALING_DATA *scaled)
 {
   RESIDUAL_USERDATA resUserData = {.data=data, .threadData=threadData, .solverData=NULL};
   LINEAR_SYSTEM_DATA* systemData = &(data->simulationInfo->linearSystemData[sysNumber]);
@@ -173,42 +154,23 @@ int solveKlu(DATA *data, threadData_t *threadData, int sysNumber, double* aux_x)
 
   int i, j, status = 0, success = 0, n = systemData->size, eqSystemNumber = systemData->equationIndex, indexes[2] = {1,eqSystemNumber};
   double tmpJacEvalTime;
-  int reuseMatrixJac = (data->simulationInfo->currentContext == CONTEXT_SYM_JACOBIAN && data->simulationInfo->currentJacobianEval > 0);
+  int reuseMatrixJac = (data->simulationInfo->currentContext == CONTEXT_SYM_JACOBIAN && data->simulationInfo->currentJacobianEval > 0 && solverData->revision == scaled->revision);
 
   infoStreamPrintWithEquationIndexes(OMC_LOG_LS, omc_dummyFileInfo, 0, indexes,
     "Start solving Linear System %d (size %d) at time %g with Klu Solver",
     eqSystemNumber, (int) systemData->size, data->localData[0]->timeValue);
 
   rt_ext_tp_tick(&(solverData->timeClock));
-  if (0 == systemData->method)
+  if (!reuseMatrixJac)
   {
-    if (!reuseMatrixJac){
-      /* set A matrix */
-      solverData->Ap[0] = 0;
-      systemData->setA(data, threadData, systemData);
-      solverData->Ap[solverData->n_row] = solverData->nnz;
-    }
-
-    /* set b vector */
-    systemData->setb(data, threadData, systemData);
-  } else {
-
-    if (!reuseMatrixJac){
-      solverData->Ap[0] = 0;
-      /* calculate jacobian -> matrix A*/
-      if(systemData->jacobianIndex != -1){
-        getAnalyticalJacobian(data, threadData, systemData);
-      } else {
-        assertStreamPrint(threadData, 1, "jacobian function pointer is invalid" );
-      }
-      solverData->Ap[solverData->n_row] = solverData->nnz;
-    }
-
-    /* calculate vector b (rhs) */
-    memcpy(solverData->work, aux_x, sizeof(double)*solverData->n_row);
-
-    residual_wrapper(solverData->work, systemData->b, &resUserData, sysNumber);
+    const SPARSE_PATTERN *pattern = scaled->matrix.pattern;
+    if (solverData->pattern != pattern)
+      setKluPattern(solverData, pattern, scaled->size, !systemData->method);
+    for (unsigned int k = 0; k < pattern->nnz; k++)
+      solverData->Ax[k] = scaled->matrix.values[solverData->map[k]];
+    solverData->common.status = KLU_OK;
   }
+  memcpy(solverData->work, scaled->rhs, scaled->size * sizeof(double));
   tmpJacEvalTime = rt_ext_tp_tock(&(solverData->timeClock));
   systemData->jacobianTime += tmpJacEvalTime;
   infoStreamPrint(OMC_LOG_LS_V, 0, "###  %f  time to set Matrix A and vector b.", tmpJacEvalTime);
@@ -231,13 +193,13 @@ int solveKlu(DATA *data, threadData_t *threadData, int sysNumber, double* aux_x)
 
     for (i=0; i<solverData->n_row; i++)
     {
-        infoStreamPrint(OMC_LOG_LS_V, 0, "b[%d] = %e", i, systemData->b[i]);
+        infoStreamPrint(OMC_LOG_LS_V, 0, "b[%d] = %e", i, solverData->work[i]);
     }
   }
   rt_ext_tp_tick(&(solverData->timeClock));
 
   /* symbolic pre-ordering of A to reduce fill-in of L and U */
-  if (0 == solverData->numberSolving)
+  if (!solverData->symbolic)
   {
     infoStreamPrint(OMC_LOG_LS_V, 0, "Perform analyze settings:\n - ordering used: %d\n - current status: %d", solverData->common.ordering, solverData->common.status);
     solverData->symbolic = klu_analyze(solverData->n_col, solverData->Ap, solverData->Ai, &solverData->common);
@@ -267,17 +229,18 @@ int solveKlu(DATA *data, threadData_t *threadData, int sysNumber, double* aux_x)
 
   if (0 == solverData->common.status){
     if (1 == systemData->method){
-      if (klu_solve(solverData->symbolic, solverData->numeric, solverData->n_col, 1, systemData->b, &solverData->common)){
+      if (klu_solve(solverData->symbolic, solverData->numeric, solverData->n_col, 1, solverData->work, &solverData->common)){
         success = 1;
       }
     } else {
-      if (klu_tsolve(solverData->symbolic, solverData->numeric, solverData->n_col, 1, systemData->b, &solverData->common)){
+      if (klu_tsolve(solverData->symbolic, solverData->numeric, solverData->n_col, 1, solverData->work, &solverData->common)){
         success = 1;
       }
     }
   }
 
   infoStreamPrint(OMC_LOG_LS_V, 0, "Solve System: %f", rt_ext_tp_tock(&(solverData->timeClock)));
+  solverData->revision = success ? scaled->revision : 0;
 
   /* print solution */
   if (1 == success){
@@ -285,11 +248,11 @@ int solveKlu(DATA *data, threadData_t *threadData, int sysNumber, double* aux_x)
     if (1 == systemData->method){
       /* take the solution */
       for(i = 0; i < solverData->n_row; ++i)
-        aux_x[i] += systemData->b[i];
+        aux_x[i] += solverData->work[i];
 
       /* update inner equations */
       residual_wrapper(aux_x, solverData->work, &resUserData, sysNumber);
-      residualNorm = _omc_gen_euclideanVectorNorm(solverData->work, solverData->n_row);
+      residualNorm = scalingLinearResidualNorm(scaled, aux_x, solverData->work);
 
       if ((isnan(residualNorm)) || (residualNorm>1e-4)) {
         warningStreamPrintWithLimit(OMC_LOG_LS, 0, ++(systemData->numberOfFailures) /* Update counter */, data->simulationInfo->maxWarnDisplays,
@@ -299,7 +262,7 @@ int solveKlu(DATA *data, threadData_t *threadData, int sysNumber, double* aux_x)
       }
     } else {
       /* the solution is automatically in x */
-      memcpy(aux_x, systemData->b, sizeof(double)*systemData->size);
+      memcpy(aux_x, solverData->work, sizeof(double)*systemData->size);
     }
 
     if (OMC_ACTIVE_STREAM(OMC_LOG_LS_V))

@@ -275,10 +275,10 @@ const char *FLAG_DESC[FLAG_MAX+1] = {
   /* FLAG_MOO_L2BN_P1_ITERATIONS */       "[int default: 0] value specifies the number of phase I iterations (full bisections) for L2-Boundary-Norm mesh refinement in MOO",
   /* FLAG_MOO_L2BN_P2_ITERATIONS */       "[int default: 0] value specifies the number of phase II iterations (refinement) for L2-Boundary-Norm mesh refinement in MOO",
   /* FLAG_MOO_L2BN_P2_LEVEL */            "[real default: 0.0] value specifies the phase II refinement aggressiveness for L2-Boundary-Norm mesh refinement in MOO",
-  /* FLAG_NEWTON_FTOL */                  "[double (default 1e-12)] tolerance respecting residuals for updating solution vector in Newton solver",
+  /* FLAG_NEWTON_FTOL */                  "[double (default 1e-12)] residual tolerance of the nonlinear and linear solvers",
   /* FLAG_NEWTON_MAX_STEPS */             "[int (default " EXPANDSTRING(DEFAULT_FLAG_NEWTON_MAX_STEPS) ")] maximal number of Newton steps used in GBODE",
   /* FLAG_NEWTON_MAX_STEP_FACTOR */       "[double (default 1e12)] maximum newton step factor mxnewtstep = maxStepFactor * norm2(xScaling). Used currently only by KINSOL.",
-  /* FLAG_NEWTON_XTOL */                  "[double (default 1e-12)] tolerance respecting newton correction (delta_x) for updating solution vector in Newton solver",
+  /* FLAG_NEWTON_XTOL */                  "[double (default 1e-12)] step tolerance of the nonlinear solvers",
   /* FLAG_NEWTON_JAC_UPDATES */           "[int list (at most 4 entries)] Number of steps before Jacobian is recomputed. Zero to skip phase.",
   /* FLAG_NEWTON_STRATEGY */              "value specifies the damping strategy for the newton solver",
   /* FLAG_NLS */                          "value specifies the nonlinear solver",
@@ -580,8 +580,8 @@ const char *FLAG_DETAILED_DESC[FLAG_MAX+1] = {
   /* FLAG_MOO_L2BN_P2_LEVEL */
   "  Value specifies the phase II refinement aggressiveness for L2-Boundary-Norm mesh refinement in MOO",
   /* FLAG_NEWTON_FTOL */
-  "  Tolerance respecting residuals for updating solution vector in Newton solver.\n"
-  "  Solution is accepted if the (scaled) 2-norm of the residuals is smaller than the tolerance newtonFTol and the (scaled) newton correction (delta_x) is smaller than the tolerance newtonXTol.\n"
+  "  Residual tolerance of the nonlinear and linear solvers, for the scaled system.\n"
+  "  A solution is accepted if the maximum norm of the scaled residual is at most 100 times this tolerance.\n"
   "  The value is a Double with default value 1e-12.",
   /* FLAG_NEWTON_MAX_STEPS */
   "  Maximum number of newton steps, used currently only by KINSOL in solver GBODE.",
@@ -589,8 +589,7 @@ const char *FLAG_DETAILED_DESC[FLAG_MAX+1] = {
   "  Maximum newton step factor mxnewtstep = maxStepFactor * norm2(xScaling)."
   "  Used currently only by KINSOL.",
   /* FLAG_NEWTON_XTOL */
-  "  Tolerance respecting newton correction (delta_x) for updating solution vector in Newton solver.\n"
-  "  Solution is accepted if the (scaled) 2-norm of the residuals is smaller than the tolerance newtonFTol and the (scaled) newton correction (delta_x) is smaller than the tolerance newtonXTol.\n"
+  "  Step tolerance of the nonlinear solvers, for the scaled system.\n"
   "  The value is a Double with default value 1e-12.",
   /* FLAG_NEWTON_JAC_UPDATES */
   "  Number of steps before Jacobian is recomputed. If zero is chosen, the corresponding solution phase is skipped.",
@@ -1267,7 +1266,6 @@ const char *GB_NLS_METHOD_NAME[GB_NLS_MAX] = {
   /* GB_NLS_UNKNOWN = 0*/ "unknown",
   /* GB_NLS_NEWTON */     "newton",
   /* GB_NLS_KINSOL */     "kinsol",
-  /* GB_NLS_KINSOL_B */   "experimental-kinsol",
   /* GB_NLS_INTERNAL */   "internal"
 };
 
@@ -1275,7 +1273,6 @@ const char *GB_NLS_METHOD_DESC[GB_NLS_MAX] = {
   /* GB_NLS_UNKNOWN = 0*/ "unknown",
   /* GB_NLS_NEWTON */     "Newton method, dense",
   /* GB_NLS_KINSOL */     "SUNDIALS KINSOL: Inexact Newton, sparse",
-  /* GB_NLS_KINSOL_B */   "experimental kinsol",
   /* GB_NLS_INTERNAL */   "simplified Newton with decoupling transformation (uses KLU)"
 };
 
@@ -1446,7 +1443,6 @@ const char *NLS_NAME[NLS_MAX] = {
 
   /* NLS_HYBRID */       "hybrid",
   /* NLS_KINSOL */       "kinsol",
-  /* NLS_KINSOL_B */     "experimental-kinsol",
   /* NLS_NEWTON */       "newton",
   /* NLS_MIXED */        "mixed",
   /* NLS_HOMOTOPY */     "homotopy"
@@ -1457,7 +1453,6 @@ const char *NLS_DESC[NLS_MAX] = {
 
   /* NLS_HYBRID */       "Modification of the Powell hybrid method from minpack - former default solver",
   /* NLS_KINSOL */       "SUNDIALS/KINSOL includes an interface to the sparse direct solver, KLU. See simulation option -nlsLS for more information.",
-  /* NLS_KINSOL_B */     "SUNDIALS/KINSOL (with internal scaling) includes an interface to the sparse direct solver, KLU. See simulation option -nlsLS for more information.",
   /* NLS_NEWTON */       "Newton Raphson - prototype implementation",
   /* NLS_MIXED */        "Mixed strategy. First the homotopy solver is tried and then as fallback the hybrid solver.",
   /* NLS_HOMOTOPY */     "Damped Newton solver if failing case fixed-point and Newton homotopies are tried."

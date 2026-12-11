@@ -414,6 +414,8 @@ pub struct NONLINEAR_SYSTEM_DATA {
     /// Resizable arrays: the size of the system from the size parameters, called
     /// before the system is allocated. `None` if the size is fixed.
     pub updateSize: Option<unsafe extern "C" fn(*mut DATA, *mut threadData_t) -> c_int>,
+    pub userData: *mut c_void,
+    pub scaled: *mut c_void,
 }
 
 /// The functions of a nonlinear system in the generated code; the runtime takes
@@ -488,6 +490,10 @@ pub struct LINEAR_SYSTEM_DATA {
     pub totalTime: f64,
     pub totalTimeClock: rtclock_t,
     pub jacobianTime: f64,
+    pub sparsePattern: *mut SPARSE_PATTERN,
+    pub assembly: SPARSE_PAIRS,
+    pub assemblyMap: *mut c_uint,
+    pub scaled: *mut c_void,
 }
 
 #[repr(C)]
@@ -1076,10 +1082,9 @@ pub const LS_TOTALPIVOT: c_int = 4;
 pub const LS_DEFAULT: c_int = 5;
 pub const NLS_HYBRID: c_int = 1;
 pub const NLS_KINSOL: c_int = 2;
-pub const NLS_KINSOL_B: c_int = 3;
-pub const NLS_NEWTON: c_int = 4;
-pub const NLS_MIXED: c_int = 5;
-pub const NLS_HOMOTOPY: c_int = 6;
+pub const NLS_NEWTON: c_int = 3;
+pub const NLS_MIXED: c_int = 4;
+pub const NLS_HOMOTOPY: c_int = 5;
 pub const NLS_LS_DEFAULT: c_int = 1;
 pub const NLS_LS_TOTALPIVOT: c_int = 2;
 pub const NLS_LS_LAPACK: c_int = 3;
@@ -1094,7 +1099,7 @@ pub const S_MAX: c_int = 15;
 pub const IIM_MAX: c_int = 3;
 pub const LS_MAX: c_int = 6;
 pub const LSS_MAX: c_int = 4;
-pub const NLS_MAX: c_int = 7;
+pub const NLS_MAX: c_int = 6;
 pub const NLS_LS_MAX: c_int = 5;
 pub const NEWTON_MAX: c_int = 6;
 pub const JAC_MAX: c_int = 8;

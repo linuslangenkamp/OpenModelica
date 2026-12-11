@@ -37,6 +37,10 @@
 #include "../util/omc_file.h"
 #include "eval_dep.h"
 #include "jacobian_colpack.h"
+#include "solver/model_help.h"
+#include <float.h>
+#include <math.h>
+#include <string.h>
 
 
 /**
@@ -308,6 +312,86 @@ void evalJacobianRow(DATA* data, threadData_t *threadData,
     memset(jacobian->resultVarsAdj, 0, nCols * sizeof(modelica_real));
     memset(jacobian->tmpVarsAdj, 0, jacobian->sizeTmpVarsAdj * sizeof(modelica_real));
   }
+}
+
+int evalNumericalJacobian(jacobianResidual residual, const void *context,
+                         const double *x, const double *f,
+                         const double *lower, const double *upper,
+                         SYSTEM_MATRIX *jacobian,
+                         double *xWork, double *fWork, double *steps)
+{
+  const int n = jacobian->columns;
+  const int m = jacobian->rows;
+  const SPARSE_PATTERN *pattern = jacobian->pattern;
+  const int colors = pattern ? pattern->maxColors : n;
+  int status = 0;
+
+  memcpy(xWork, x, n * sizeof(double));
+  for (int j = 0; j < n; j++)
+  {
+    double h = numericalJacobianStep(x[j], 0.0, 1.0, 1.0);
+    const double forward = !upper ? INFINITY : upper[j] > x[j] ? upper[j] - x[j] : 0.0;
+    const double backward = !lower ? INFINITY : x[j] > lower[j] ? x[j] - lower[j] : 0.0;
+    /* Bounds that leave no room, e.g. conflicting bounds of aliases, are ignored. */
+    if (h > forward && (forward > 0.0 || backward > 0.0))
+      h = backward >= forward ? -fmin(h, backward) : forward;
+    steps[j] = (x[j] + h) - x[j];
+    if (steps[j] == 0.0 || !isfinite(steps[j]))
+      return 1;
+  }
+
+  if (!pattern)
+  {
+    for (int j = 0; j < n && !status; j++)
+    {
+      xWork[j] = x[j] + steps[j];
+      status = residual(context, xWork, fWork);
+      xWork[j] = x[j];
+      for (int i = 0; i < m && !status; i++)
+        jacobian->values[i + j * jacobian->leadingDimension] = (fWork[i] - f[i]) / steps[j];
+    }
+    return status;
+  }
+
+  if (jacobian->format == OMC_MATRIX_DENSE)
+    memset(jacobian->values, 0, (size_t)jacobian->leadingDimension * n * sizeof(double));
+
+  for (int color = 0; color < colors; color++)
+  {
+    for (int j = 0; j < n; j++)
+      if (pattern ? pattern->colorCols[j] == color + 1 : j == color)
+        xWork[j] = x[j] + steps[j];
+
+    status = residual(context, xWork, fWork);
+    if (status)
+      break;
+
+    for (int j = 0; j < n; j++)
+    {
+      if (!(pattern ? pattern->colorCols[j] == color + 1 : j == color))
+        continue;
+      if (pattern)
+      {
+        for (unsigned int k = pattern->leadindex[j]; k < pattern->leadindex[j + 1]; k++)
+        {
+          const int i = pattern->index[k];
+          if (i >= m)
+            continue;
+          const double value = (fWork[i] - f[i]) / steps[j];
+          if (jacobian->format == OMC_MATRIX_DENSE)
+            jacobian->values[i + j * jacobian->leadingDimension] = value;
+          else
+            jacobian->values[k] = value;
+        }
+      }
+      else
+        for (int i = 0; i < m; i++)
+          jacobian->values[i + j * jacobian->leadingDimension] = (fWork[i] - f[i]) / steps[j];
+      xWork[j] = x[j];
+    }
+  }
+
+  return status;
 }
 
 /*! \fn evalJacobian

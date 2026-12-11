@@ -262,10 +262,10 @@ pub static FLAG_DETAILED_DESC: CStrTable<160> = CStrTable([
     c"  Value specifies the number of phase I iterations (full bisections) for L2-Boundary-Norm mesh refinement in MOO".as_ptr(),
     c"  Value specifies the number of phase II iterations (refinement) for L2-Boundary-Norm mesh refinement in MOO".as_ptr(),
     c"  Value specifies the phase II refinement aggressiveness for L2-Boundary-Norm mesh refinement in MOO".as_ptr(),
-    c"  Tolerance respecting residuals for updating solution vector in Newton solver.\x0a  Solution is accepted if the (scaled) 2-norm of the residuals is smaller than the tolerance newtonFTol and the (scaled) newton correction (delta_x) is smaller than the tolerance newtonXTol.\x0a  The value is a Double with default value 1e-12.".as_ptr(),
+    c"  Residual tolerance of the nonlinear and linear solvers, for the scaled system.\x0a  A solution is accepted if the maximum norm of the scaled residual is at most 100 times this tolerance.\x0a  The value is a Double with default value 1e-12.".as_ptr(),
     c"  Maximum number of newton steps, used currently only by KINSOL in solver GBODE.".as_ptr(),
     c"  Maximum newton step factor mxnewtstep = maxStepFactor * norm2(xScaling).  Used currently only by KINSOL.".as_ptr(),
-    c"  Tolerance respecting newton correction (delta_x) for updating solution vector in Newton solver.\x0a  Solution is accepted if the (scaled) 2-norm of the residuals is smaller than the tolerance newtonFTol and the (scaled) newton correction (delta_x) is smaller than the tolerance newtonXTol.\x0a  The value is a Double with default value 1e-12.".as_ptr(),
+    c"  Step tolerance of the nonlinear solvers, for the scaled system.\x0a  The value is a Double with default value 1e-12.".as_ptr(),
     c"  Number of steps before Jacobian is recomputed. If zero is chosen, the corresponding solution phase is skipped.".as_ptr(),
     c"  Value specifies the damping strategy for the newton solver.".as_ptr(),
     c"  Value specifies the nonlinear solver:".as_ptr(),
@@ -436,22 +436,20 @@ pub static LS_DESC: CStrTable<6> = CStrTable([
 ]);
 
 #[unsafe(no_mangle)]
-pub static NLS_NAME: CStrTable<7> = CStrTable([
+pub static NLS_NAME: CStrTable<6> = CStrTable([
     c"NLS_UNKNOWN".as_ptr(),
     c"hybrid".as_ptr(),
     c"kinsol".as_ptr(),
-    c"experimental-kinsol".as_ptr(),
     c"newton".as_ptr(),
     c"mixed".as_ptr(),
     c"homotopy".as_ptr(),
 ]);
 
 #[unsafe(no_mangle)]
-pub static NLS_DESC: CStrTable<7> = CStrTable([
+pub static NLS_DESC: CStrTable<6> = CStrTable([
     c"unknown".as_ptr(),
     c"Modification of the Powell hybrid method from minpack - former default solver".as_ptr(),
     c"SUNDIALS/KINSOL includes an interface to the sparse direct solver, KLU. See simulation option -nlsLS for more information.".as_ptr(),
-    c"SUNDIALS/KINSOL (with internal scaling) includes an interface to the sparse direct solver, KLU. See simulation option -nlsLS for more information.".as_ptr(),
     c"Newton Raphson - prototype implementation".as_ptr(),
     c"Mixed strategy. First the homotopy solver is tried and then as fallback the hybrid solver.".as_ptr(),
     c"Damped Newton solver if failing case fixed-point and Newton homotopies are tried.".as_ptr(),

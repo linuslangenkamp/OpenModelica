@@ -58,12 +58,6 @@ typedef enum initialMode {
   INITIAL_OLDVALUES
 } initialMode;
 
-typedef enum scalingMode {
-  SCALING_NOMINALSTART = 1,            /* Scale with nomian values */
-  SCALING_ONES,                        /* Scale with ones (no scaling) */
-  SCALING_JACOBIAN                     /* Scale jacobian */
-} scalingMode;
-
 typedef struct NLS_KINSOL_DATA {
   /* ### configuration  ### */
   NLS_LS linearSolverMethod;           /* specifies the method to solve the
@@ -73,24 +67,19 @@ typedef struct NLS_KINSOL_DATA {
   modelica_boolean attemptRetry;       /* True if KINSOL should retry with different settings after solution failed.*/
   int retries;                         /* Number of retries after failed solve of KINSOL */
   NLS_SOLVER_STATUS solved;            /* If the system is once solved reuse linear matrix information */
-  int nominalJac;                      /* 0/1 for disabled/enabled scaling on Jacobian */
+  modelica_boolean numericalJacobian;
+  unsigned long revision;
 
   /* ### tolerances ### */
-  double fnormtol;                     /* function-norm stopping tolerance */
-  double scsteptol;                    /* step tolerance */
   double maxstepfactor;                /* maximum newton step factor mxnewtstep = maxstepfactor
                                         * norm2(xScaling) */
   double mxnstepin;                    /* Maximum allowable scaled length of Newton step */
-  modelica_boolean resetTol;           /* True if solution with less accuracy was accepted.
-                                          Need to reset KINSOL  */
+  modelica_boolean resetTol;
 
   /* ### work arrays ### */
   N_Vector initialGuess;
-  N_Vector xScale;                      /* x scaling vector */
-  N_Vector fScale;                      /* f(x) scaling vector */
+  N_Vector ones;
   N_Vector constraints;                 /* sign constraints from min/max attributes */
-  N_Vector fRes;
-  N_Vector fTmp;
 
   int iflag;
   long countResCalls;                  /* case of sparse function not avaiable */
@@ -104,13 +93,9 @@ typedef struct NLS_KINSOL_DATA {
 
   /* linear solver data */
   SUNLinearSolver linSol;               /* Linear solver object used by KINSOL */
-  N_Vector y;                           /* Template for cloning vectors needed
-                                          inside linear solver */
   SUNMatrix J;                          /* (Non-)Sparse matrix template for cloning
                                           matrices needed within linear solver */
 
-  N_Vector tmp1, tmp2;                  /* Work arrays for nlsSparseJac */
-  SUNMatrix scaledJ;                    /* Scaled jacobian used for sparse Jacobian */
 
   /* Properties of non-linear system */
   int size;                             /* Size of non-linear problem */
@@ -118,9 +103,9 @@ typedef struct NLS_KINSOL_DATA {
 
 } NLS_KINSOL_DATA;
 
-NLS_KINSOL_DATA* nlsKinsolAllocate(int size, NLS_USERDATA* userData, modelica_boolean attemptRetry, modelica_boolean isPatternAvailable);
+NLS_KINSOL_DATA* nlsKinsolAllocate(int size, NLS_USERDATA* userData, modelica_boolean attemptRetry, const SPARSE_PATTERN *sparsePattern);
 void nlsKinsolFree(NLS_KINSOL_DATA* kinsolData);
-NLS_SOLVER_STATUS nlsKinsolSolve(DATA* data, threadData_t* threadData, NONLINEAR_SYSTEM_DATA* nlsData);
+NLS_SOLVER_STATUS nlsKinsolSolve(DATA* data, threadData_t* threadData, NONLINEAR_SYSTEM_DATA* nlsData, const SCALING_DATA *scaled);
 
 #ifdef __cplusplus
 };

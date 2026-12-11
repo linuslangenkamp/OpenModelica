@@ -46,6 +46,7 @@ extern "C" {
 #include "nonlinearSystem.h"
 #include "nonlinearSolverNewton.h"
 #include "newtonIteration.h"
+#include "scaling.h"
 
 #include "external_input.h"
 
@@ -76,55 +77,20 @@ extern int dgesv_(int *n, int *nrhs, doublereal *a, int *lda, int *ipiv, doubler
  */
 int wrapper_fvec_newton(int n, double* x, double* fvec, NLS_USERDATA* userData, int fj)
 {
-  DATA* data = userData->data;
-  threadData_t *threadData = userData->threadData;
-  int sysNumber = userData->sysNumber;
-  NONLINEAR_SYSTEM_DATA* nlsData = userData->nlsData;
-  JACOBIAN* jacobian = userData->analyticJacobian;
-
-  DATA_NEWTON* solverData = (DATA_NEWTON*)(nlsData->solverData);
-  RESIDUAL_USERDATA resUserData = {.data=data, .threadData=threadData, .solverData=userData->solverData};
-  int flag = 1;
-
-  if (fj) {
-    nlsData->residualFunc(&resUserData, x, fvec, &flag);
-  } else {
-    /* performance measurement */
-    rt_ext_tp_tick(&nlsData->jacobianTimeClock);
-
-    if(nlsData->jacobianIndex != -1 && jacobian != NULL ) {
-      /* call generic dense Jacobian */
-      evalJacobian(data, threadData, jacobian, NULL, solverData->fjac, TRUE);
-    } else {
-      double delta_h = sqrt(solverData->epsfcn);
-      double delta_hh;
-      double xsave;
-
-      int i,j,l, linear=0;
-
-      for(i = 0; i < n; i++) {
-        delta_hh = fmax(delta_h * fmax(fabs(x[i]), fabs(fvec[i])), delta_h);
-        delta_hh = ((fvec[i] >= 0) ? delta_hh : -delta_hh);
-        delta_hh = x[i] + delta_hh - x[i];
-        xsave = x[i];
-        x[i] += delta_hh;
-        delta_hh = 1. / delta_hh;
-
-        wrapper_fvec_newton(n, x, solverData->rwork, userData, 1);
-        solverData->nfev++;
-
-        for(j = 0; j < n; j++) {
-          l = i * n + j;
-          solverData->fjac[l] = (solverData->rwork[j] - fvec[j]) * delta_hh;
-        }
-        x[i] = xsave;
-      }
-    }
-    /* performance measurement and statistics */
-    nlsData->jacobianTime += rt_ext_tp_tock(&(nlsData->jacobianTimeClock));
-    nlsData->numberOfJEval++;
+  const SCALING_DATA *scaled = userData->nlsData->scaled;
+  int status;
+  if (fj)
+    status = scalingResidual(scaled, x, fvec);
+  else
+  {
+    DATA_NEWTON *solverData = userData->nlsData->solverData;
+    SYSTEM_MATRIX jacobian = {.format = OMC_MATRIX_DENSE, .rows = n,
+      .columns = n, .leadingDimension = n, .values = solverData->fjac};
+    status = scalingJacobian(scaled, x, &jacobian, FALSE);
   }
-  return flag;
+  if (status == SCALING_EVAL_FAILED)
+    omc_throw_again(userData->threadData);
+  return 1;
 }
 
 /**
@@ -135,7 +101,7 @@ int wrapper_fvec_newton(int n, double* x, double* fvec, NLS_USERDATA* userData, 
  * @param nlsData             Pointer to non-linear system data.
  * @return NLS_SOLVER_STATUS  Return NLS_SOLVED on success and NLS_FAILED otherwise.
  */
-NLS_SOLVER_STATUS solveNewton(DATA *data, threadData_t *threadData, NONLINEAR_SYSTEM_DATA* nlsData)
+NLS_SOLVER_STATUS solveNewton(DATA *data, threadData_t *threadData, NONLINEAR_SYSTEM_DATA* nlsData, const SCALING_DATA *scaled)
 {
   DATA_NEWTON* solverData = (DATA_NEWTON*)(nlsData->solverData);
   solverData->userData->threadData = threadData;
@@ -145,14 +111,16 @@ NLS_SOLVER_STATUS solveNewton(DATA *data, threadData_t *threadData, NONLINEAR_SY
   double xerror = -1, xerror_scaled = -1;
   NLS_SOLVER_STATUS success = NLS_FAILED;
   int nfunc_evals = 0;
-  double local_tol = solverData->ftol;
+  double local_tol = scaled->ftol;
+  solverData->ftol = scaled->ftol;
+  solverData->xtol = scaled->xtol;
 
   int giveUp = 0;
   int retries = 0;
   int retries2 = 0;
   int nonContinuousCase = 0;
   modelica_boolean *relationsPreBackup = NULL;
-  int casualTearingSet = nlsData->strictTearingFunctionCall != NULL;
+  int casualTearingSet = scaled->casualTearingSet;
 
   /*
    * We are given the number of the non-linear system.
@@ -186,9 +154,9 @@ NLS_SOLVER_STATUS solveNewton(DATA *data, threadData_t *threadData, NONLINEAR_SY
       eqSystemNumber, (int) nlsData->size, data->localData[0]->timeValue);
 
     for(i = 0; i < solverData->n; i++) {
-      infoStreamPrint(OMC_LOG_NLS_V, 1, "x[%d] = %.15e", i, data->simulationInfo->discreteCall ? nlsData->nlsx[i] : nlsData->nlsxExtrapolation[i]);
+      infoStreamPrint(OMC_LOG_NLS_V, 1, "x[%d] = %.15e", i, data->simulationInfo->discreteCall ? scaled->nlsx[i] : scaled->nlsxExtrapolation[i]);
       infoStreamPrint(OMC_LOG_NLS_V, 0, "nominal = %g +++ nlsx = %g +++ old = %g +++ extrapolated = %g",
-          nlsData->nominalSign[i]*nlsData->positiveNominal[i], nlsData->nlsx[i], nlsData->nlsxOld[i], nlsData->nlsxExtrapolation[i]);
+          scaled->nominalSign[i]*scaled->positiveNominal[i], scaled->nlsx[i], scaled->nlsxOld[i], scaled->nlsxExtrapolation[i]);
       messageClose(OMC_LOG_NLS_V);
     }
     messageClose(OMC_LOG_NLS_V);
@@ -196,9 +164,9 @@ NLS_SOLVER_STATUS solveNewton(DATA *data, threadData_t *threadData, NONLINEAR_SY
 
   /* set x vector */
   if(data->simulationInfo->discreteCall) {
-    memcpy(solverData->x, nlsData->nlsx, solverData->n*(sizeof(double)));
+    memcpy(solverData->x, scaled->nlsx, solverData->n*(sizeof(double)));
   } else {
-    memcpy(solverData->x, nlsData->nlsxExtrapolation, solverData->n*(sizeof(double)));
+    memcpy(solverData->x, scaled->nlsxExtrapolation, solverData->n*(sizeof(double)));
   }
   solverData->time = data->localData[0]->timeValue;
   solverData->initial = data->simulationInfo->initial;
@@ -223,7 +191,7 @@ NLS_SOLVER_STATUS solveNewton(DATA *data, threadData_t *threadData, NONLINEAR_SY
     }
 
     /* check for error  */
-    xerror_scaled = enorm_(&solverData->n, solverData->fvecScaled);
+    xerror_scaled = enorm_(&solverData->n, solverData->fvec);
     xerror = enorm_(&solverData->n, solverData->fvec);
 
     /* solution found */
@@ -242,7 +210,7 @@ NLS_SOLVER_STATUS solveNewton(DATA *data, threadData_t *threadData, NONLINEAR_SY
       }
 
       /* take the solution */
-      memcpy(nlsData->nlsx, solverData->x, solverData->n*(sizeof(double)));
+      memcpy(scaled->nlsx, solverData->x, solverData->n*(sizeof(double)));
 
       /* Then try with old values (instead of extrapolating )*/
     }
@@ -254,7 +222,7 @@ NLS_SOLVER_STATUS solveNewton(DATA *data, threadData_t *threadData, NONLINEAR_SY
     }
     else if(retries < 1)
     {
-      memcpy(solverData->x, nlsData->nlsxOld, solverData->n*(sizeof(double)));
+      memcpy(solverData->x, scaled->nlsxOld, solverData->n*(sizeof(double)));
 
       retries++;
       giveUp = 0;
@@ -268,7 +236,7 @@ NLS_SOLVER_STATUS solveNewton(DATA *data, threadData_t *threadData, NONLINEAR_SY
     else if(retries < 2)
     {
       for(i = 0; i < solverData->n; i++)
-        solverData->x[i] += nlsData->nominalSign[i]*nlsData->positiveNominal[i] * 0.01;
+        solverData->x[i] += scaled->nominalSign[i]*scaled->positiveNominal[i] * 0.01;
       retries++;
       giveUp = 0;
       nfunc_evals += solverData->nfev;
@@ -278,7 +246,7 @@ NLS_SOLVER_STATUS solveNewton(DATA *data, threadData_t *threadData, NONLINEAR_SY
     else if(retries < 3)
     {
       for(i = 0; i < solverData->n; i++)
-        solverData->x[i] = nlsData->nominalSign[i]*nlsData->positiveNominal[i];
+        solverData->x[i] = scaled->nominalSign[i]*scaled->positiveNominal[i];
       retries++;
       giveUp = 0;
       nfunc_evals += solverData->nfev;
@@ -291,7 +259,7 @@ NLS_SOLVER_STATUS solveNewton(DATA *data, threadData_t *threadData, NONLINEAR_SY
        * stuck in event iteration. e.g.: Modelica.Mechanics.Rotational.Examples.HeatLosses
        */
 
-      memcpy(solverData->x, nlsData->nlsxOld, solverData->n*(sizeof(double)));
+      memcpy(solverData->x, scaled->nlsxOld, solverData->n*(sizeof(double)));
       retries++;
 
       /* try to solve a discontinuous system */
@@ -304,8 +272,7 @@ NLS_SOLVER_STATUS solveNewton(DATA *data, threadData_t *threadData, NONLINEAR_SY
     }
     else if(retries2 < 4)
     {
-      memcpy(solverData->x, nlsData->nlsxOld, solverData->n*(sizeof(double)));
-      /* reduce tolarance */
+      memcpy(solverData->x, scaled->nlsxOld, solverData->n*(sizeof(double)));
       local_tol = local_tol*10;
 
       retries = 0;
@@ -331,7 +298,6 @@ NLS_SOLVER_STATUS solveNewton(DATA *data, threadData_t *threadData, NONLINEAR_SY
   free(relationsPreBackup);
 
   /* write statistics */
-  nlsData->numberOfFEval = solverData->numberOfFunctionEvaluations;
   nlsData->numberOfIterations = solverData->numberOfIterations;
 
   return success;

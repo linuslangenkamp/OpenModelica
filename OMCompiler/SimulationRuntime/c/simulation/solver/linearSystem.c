@@ -38,6 +38,7 @@
 #include "../../util/rtclock.h"
 #include "nonlinearSystem.h"
 #include "linearSystem.h"
+#include "scaling.h"
 #include "linearSolverLapack.h"
 #if !defined(OMC_FMI_RUNTIME)
 #include "omc_config.h"
@@ -48,11 +49,14 @@
 #include "../options.h"
 #include "../simulation_info_json.h"
 
+#if defined(OMC_FMI_RUNTIME)
+#include "blaswrap.h"
+#endif
+
+extern void dscal_(const int *n, const double *alpha, double *x, const int *incX);
+
 static void setAElement(int row, int col, double value, int nth, LINEAR_SYSTEM_DATA* linearSystemData, threadData_t* threadData);
-static void setAElementLis(int row, int col, double value, int nth, LINEAR_SYSTEM_DATA* linearSystemData, threadData_t* threadData);
-static void setAElementKlu(int row, int col, double value, int nth, LINEAR_SYSTEM_DATA* linearSystemData, threadData_t* threadData);
 static void setBElement(int row, double value, LINEAR_SYSTEM_DATA* linearSystemData, threadData_t* threadData);
-static void setBElementLis(int row, double value, LINEAR_SYSTEM_DATA* linearSystemData, threadData_t* threadData);
 
 int check_linear_solution(DATA *data, int printFailingSystems, int sysNumber);
 
@@ -148,7 +152,7 @@ int initializeLinearSystems(DATA *data, threadData_t *threadData)
       {
     #ifdef WITH_SUITESPARSE
       case LSS_KLU:
-        linsys[i].setAElement = setAElementKlu;
+        linsys[i].setAElement = setAElement;
         linsys[i].setBElement = setBElement;
         allocateKluData(size, size, nnz, linsys[i].solverData);
         break;
@@ -158,8 +162,8 @@ int initializeLinearSystems(DATA *data, threadData_t *threadData)
         break;
     #endif
       case LSS_LIS:
-        linsys[i].setAElement = setAElementLis;
-        linsys[i].setBElement = setBElementLis;
+        linsys[i].setAElement = setAElement;
+        linsys[i].setBElement = setBElement;
         allocateLisData(size, size, nnz, linsys[i].solverData);
         break;
       default:
@@ -173,18 +177,17 @@ int initializeLinearSystems(DATA *data, threadData_t *threadData)
       case LS_LAPACK:
         linsys[i].setAElement = setAElement;
         linsys[i].setBElement = setBElement;
-        linsys[i].A = (double*) malloc(size*size*sizeof(double));
         allocateLapackData(size, linsys[i].solverData);
         break;
 
       case LS_LIS:
-        linsys[i].setAElement = setAElementLis;
-        linsys[i].setBElement = setBElementLis;
+        linsys[i].setAElement = setAElement;
+        linsys[i].setBElement = setBElement;
         allocateLisData(size, size, nnz, linsys[i].solverData);
         break;
     #ifdef WITH_SUITESPARSE
       case LS_KLU:
-        linsys[i].setAElement = setAElementKlu;
+        linsys[i].setAElement = setAElement;
         linsys[i].setBElement = setBElement;
         allocateKluData(size, size, nnz, linsys[i].solverData);
         break;
@@ -193,14 +196,12 @@ int initializeLinearSystems(DATA *data, threadData_t *threadData)
       case LS_TOTALPIVOT:
         linsys[i].setAElement = setAElement;
         linsys[i].setBElement = setBElement;
-        linsys[i].A = (double*) malloc(size*size*sizeof(double));
         allocateTotalPivotData(size, linsys[i].solverData);
         break;
 
       case LS_DEFAULT:
         linsys[i].setAElement = setAElement;
         linsys[i].setBElement = setBElement;
-        linsys[i].A = (double*) malloc(size*size*sizeof(double));
         allocateLapackData(size, linsys[i].solverData);
         allocateTotalPivotData(size, linsys[i].solverData);
         break;
@@ -209,6 +210,16 @@ int initializeLinearSystems(DATA *data, threadData_t *threadData)
         throwStreamPrint(threadData, "unrecognized dense linear solver (%d)", data->simulationInfo->lsMethod);
       }
     }
+    const int method = linsys[i].useSparseSolver
+      ? (data->simulationInfo->lssMethod == LSS_KLU ? LS_KLU : LS_LIS)
+      : data->simulationInfo->lsMethod;
+    linsys[i].matrixFormat = method == LS_KLU || method == LS_LIS ? OMC_MATRIX_SPARSE : OMC_MATRIX_DENSE;
+    linsys[i].A = calloc(linsys[i].matrixFormat == OMC_MATRIX_DENSE ? (size_t)size * size : nnz, sizeof(double));
+    if (linsys[i].method)
+      linsys[i].sparsePattern = linsys[i].jacobian->sparsePattern;
+    else if (linsys[i].matrixFormat == OMC_MATRIX_SPARSE)
+      linsys[i].assemblyMap = calloc(nnz, sizeof(unsigned int));
+
   }
 
   messageClose(OMC_LOG_LS);
@@ -283,6 +294,12 @@ int freeLinearSystems(DATA *data, threadData_t *threadData)
   infoStreamPrint(OMC_LOG_LS_V, 1, "free linear system solvers");
   for(i=0; i<data->modelData->nLinearSystems; ++i)
   {
+    scalingFree(linsys[i].scaled);
+    linsys[i].scaled = NULL;
+    free(linsys[i].A);
+    free(linsys[i].assemblyMap);
+    if (!linsys[i].method)
+      freeSparsePattern(linsys[i].sparsePattern);
     /* free system and solver data */
     free(linsys[i].positiveNominal); linsys[i].positiveNominal = NULL;
     free(linsys[i].min); linsys[i].min = NULL;
@@ -320,7 +337,6 @@ int freeLinearSystems(DATA *data, threadData_t *threadData)
     else { // useSparseSolver == 0
       switch(data->simulationInfo->lsMethod) {
       case LS_LAPACK:
-        free(linsys[i].A);
         freeLapackData(linsys[i].solverData);
         break;
 
@@ -335,12 +351,10 @@ int freeLinearSystems(DATA *data, threadData_t *threadData)
   #endif
 
       case LS_TOTALPIVOT:
-        free(linsys[i].A);
         freeTotalPivotData(linsys[i].solverData);
         break;
 
       case LS_DEFAULT:
-        free(linsys[i].A);
         freeLapackData(linsys[i].solverData);
         freeTotalPivotData(linsys[i].solverData);
         break;
@@ -363,32 +377,91 @@ int freeLinearSystems(DATA *data, threadData_t *threadData)
  *          [in]      sysNumber   index of corresponding linear System
  *          [in/out]  aux_x       Auxiliary vector with values for x. Contains solution on output.
  */
-int solve_linear_system(DATA *data, threadData_t *threadData, int sysNumber, double* aux_x)
+static void finishLinearPattern(LINEAR_SYSTEM_DATA *system)
 {
-  int retVal;
+  SPARSE_PAIRS *pairs = &system->assembly;
+  const int nnz = pairs->size;
+  unsigned int *next = calloc(system->size + 1, sizeof(unsigned int));
+  unsigned int *map = malloc(nnz * sizeof(unsigned int));
+  double *values = malloc(nnz * sizeof(double));
+  for (int k = 0; k < nnz; k++)
+    next[pairs->cols[k] + 1]++;
+  for (int j = 1; j <= system->size; j++)
+    next[j] += next[j - 1];
+  for (int k = 0; k < nnz; k++)
+  {
+    map[k] = next[pairs->cols[k]]++;
+    values[map[k]] = system->A[k];
+  }
+  for (int k = 0; k < system->nnz; k++)
+    system->assemblyMap[k] = map[system->assemblyMap[k]];
+  system->sparsePattern = sparsePatternFromPairs(pairs, system->size);
+  free(system->A);
+  system->A = values;
+  free(next);
+  free(map);
+}
+
+static void assembleLinearSystem(DATA *data, threadData_t *threadData,
+                                  LINEAR_SYSTEM_DATA *system, double *x, modelica_boolean reuse)
+{
+  const int n = system->size;
+  RESIDUAL_USERDATA userData = {data, threadData, NULL};
+  int flag = 1;
+  if (system->method)
+  {
+    system->residualFunc(&userData, x, system->b, &flag);
+    if (!reuse)
+    {
+      evalJacobian(data, threadData, system->jacobian, system->parentJacobian,
+                   system->A, system->matrixFormat == OMC_MATRIX_DENSE);
+      const int entries = system->matrixFormat == OMC_MATRIX_DENSE ? n * n : system->nnz;
+      const int increment = 1;
+      const double minusOne = -1.0;
+      dscal_(&entries, &minusOne, system->A, &increment);
+    }
+  }
+  else
+  {
+    if (!reuse)
+    {
+      /* setA writes every entry of a known sparse pattern */
+      if (system->matrixFormat == OMC_MATRIX_DENSE || !system->sparsePattern)
+        memset(system->A, 0, (system->matrixFormat == OMC_MATRIX_DENSE ? (size_t)n * n : system->nnz) * sizeof(double));
+      system->setA(data, threadData, system);
+      if (system->matrixFormat == OMC_MATRIX_SPARSE && !system->sparsePattern)
+        finishLinearPattern(system);
+    }
+    system->setb(data, threadData, system);
+  }
+}
+
+static int validateLinearResult(const SCALING_DATA *scaled, int success)
+{
+  if (!success || success == 2)
+    return success;
+  if (scalingFinalize(scaled, scaled->nlsx, SCALING_ACCEPT))
+    return 1;
+  infoStreamPrint(OMC_LOG_LS_V, 0, "Linear solution rejected: it is not finite.");
+  return 0;
+}
+
+static int solveLinearAttempt(DATA *data, threadData_t *threadData, int sysNumber, const SCALING_DATA *scaled)
+{
+  LINEAR_SYSTEM_DATA *linsys = &data->simulationInfo->linearSystemData[sysNumber];
+  double *aux_x = scaled->nlsx;
   int success;
   int logLevel;
-  LINEAR_SYSTEM_DATA* linsys = &(data->simulationInfo->linearSystemData[sysNumber]);
-
-  if (!linsys->logActive) {
-    deactivateLogging();
-  }
-
-  rt_ext_tp_tick(&(linsys->totalTimeClock));
-
-  /* enable to avoid division by zero */
-  data->simulationInfo->noThrowDivZero = 1;
-
   if(linsys->useSparseSolver == 1)
   {
     switch(data->simulationInfo->lssMethod)
     {
     case LSS_LIS:
-      success = solveLis(data, threadData, sysNumber, aux_x);
+      success = solveLis(data, threadData, sysNumber, aux_x, scaled);
       break;
   #ifdef WITH_SUITESPARSE
     case LSS_KLU:
-      success = solveKlu(data, threadData, sysNumber, aux_x);
+      success = solveKlu(data, threadData, sysNumber, aux_x, scaled);
       break;
   #else
     case LSS_KLU:
@@ -404,24 +477,31 @@ int solve_linear_system(DATA *data, threadData_t *threadData, int sysNumber, dou
     switch(data->simulationInfo->lsMethod)
     {
     case LS_LAPACK:
-      success = solveLapack(data, threadData, sysNumber, aux_x);
+      success = solveLapack(data, threadData, sysNumber, aux_x, scaled);
       break;
 
     case LS_LIS:
-      success = solveLis(data, threadData, sysNumber, aux_x);
+      success = solveLis(data, threadData, sysNumber, aux_x, scaled);
       break;
   #ifdef WITH_SUITESPARSE
     case LS_KLU:
-      success = solveKlu(data, threadData, sysNumber, aux_x);
+      success = solveKlu(data, threadData, sysNumber, aux_x, scaled);
       break;
   #endif
 
     case LS_TOTALPIVOT:
-      success = solveTotalPivot(data, threadData, sysNumber, aux_x);
+      success = solveTotalPivot(data, threadData, sysNumber, aux_x, scaled);
       break;
 
     case LS_DEFAULT:
-      success = solveLapack(data, threadData, sysNumber, aux_x);
+      success = solveLapack(data, threadData, sysNumber, aux_x, scaled);
+      success = validateLinearResult(scaled, success);
+      if (success)
+      {
+        linsys->failed = 0;
+        return success;
+      }
+      memcpy(aux_x, scaled->nlsxOld, scaled->size * sizeof(double));
 
       /* check if solution process was successful, if not use alternative tearing set if available (dynamic tearing)*/
       if (!success && linsys->strictTearingFunctionCall != NULL){
@@ -445,7 +525,7 @@ int solve_linear_system(DATA *data, threadData_t *threadData, int sysNumber, dou
         }
         warningStreamPrintWithLimit(logLevel, 0, linsys->numberOfFailures, data->simulationInfo->maxWarnDisplays,
                                     "The default linear solver fails, the fallback solver with total pivoting is started at time %f. That might raise performance issues, for more information use -lv LOG_LS.", data->localData[0]->timeValue);
-        success = solveTotalPivot(data, threadData, sysNumber, aux_x);
+        success = solveTotalPivot(data, threadData, sysNumber, aux_x, scaled);
         linsys->failed = 1;
       } else {
         linsys->failed = 0;
@@ -456,6 +536,42 @@ int solve_linear_system(DATA *data, threadData_t *threadData, int sysNumber, dou
     default:
       throwStreamPrint(threadData, "unrecognized dense linear solver (%d)", data->simulationInfo->lsMethod);
     }
+  }
+  return validateLinearResult(scaled, success);
+}
+
+int solve_linear_system(DATA *data, threadData_t *threadData, int sysNumber, double* aux_x)
+{
+  int retVal;
+  int success;
+  LINEAR_SYSTEM_DATA* linsys = &(data->simulationInfo->linearSystemData[sysNumber]);
+
+  if (!linsys->logActive) {
+    deactivateLogging();
+  }
+
+  rt_ext_tp_tick(&(linsys->totalTimeClock));
+
+  /* enable to avoid division by zero */
+  data->simulationInfo->noThrowDivZero = 1;
+
+  const int reuse = data->simulationInfo->currentContext == CONTEXT_SYM_JACOBIAN && data->simulationInfo->currentJacobianEval > 0;
+  assembleLinearSystem(data, threadData, linsys, aux_x, reuse);
+  const SCALING_BINDING binding = {.userData = {data, threadData, NULL}, .ls = linsys,
+    .solution = aux_x, .size = linsys->size};
+  const SCALING_BINDING *initial = &binding;
+  success = 0;
+  while (1)
+  {
+    const SCALING_STATE state = scalingPrepare(&linsys->scaled, initial);
+    initial = NULL;
+    if (state == SCALING_EXHAUSTED)
+      break;
+    if (state == SCALING_FAILED)
+      continue;
+    success = solveLinearAttempt(data, threadData, sysNumber, linsys->scaled);
+    if (success)
+      break;
   }
   linsys->solved = success;
 
@@ -582,48 +698,21 @@ int check_linear_solution(DATA *data, int printFailingSystems, int sysNumber)
  *  \param [ref] [data]
  *
  */
-static void setAElement(int row, int col, double value, int nth, LINEAR_SYSTEM_DATA* linearSystemData, threadData_t* threadData)
+static void setAElement(int row, int col, double value, int nth, LINEAR_SYSTEM_DATA* system, threadData_t* threadData)
 {
-  linearSystemData->A[row + col * linearSystemData->size] = value;
-}
-
-/*! \fn setBElement
- *  This function sets the row-th value of linsys->b[row] = value.
- *
- *  \param [in]  [row]
- *  \param [in]  [value]
- *  \param [ref] [data]
- */
-static void setBElement(int row, double value, LINEAR_SYSTEM_DATA* linearSystemData, threadData_t *threadData)
-{
-  linearSystemData->b[row] = value;
-}
-
-static void setAElementLis(int row, int col, double value, int nth, LINEAR_SYSTEM_DATA* linearSystemData, threadData_t *threadData)
-{
-  DATA_LIS* sData = (DATA_LIS*) linearSystemData->solverData[0];
-  lis_matrix_set_value(LIS_INS_VALUE, row, col, value, sData->A);
-}
-
-static void setBElementLis(int row, double value, LINEAR_SYSTEM_DATA* linearSystemData, threadData_t *threadData)
-{
-  DATA_LIS* sData = (DATA_LIS*) linearSystemData->solverData[0];
-  lis_vector_set_value(LIS_INS_VALUE, row, value, sData->b);
-}
-
-#ifdef WITH_SUITESPARSE
-static void setAElementKlu(int row, int col, double value, int nth, LINEAR_SYSTEM_DATA* linearSystemData, threadData_t *threadData)
-{
-  DATA_KLU* sData = (DATA_KLU*) linearSystemData->solverData[0];
-
-  if (row > 0) {
-    if (sData->Ap[row] == 0) {
-      sData->Ap[row] = nth;
-    }
+  if (system->matrixFormat == OMC_MATRIX_DENSE)
+    system->A[row + col * system->size] = value;
+  else if (system->sparsePattern)
+    system->A[system->assemblyMap[nth]] = value;
+  else
+  {
+    system->assemblyMap[nth] = system->assembly.size;
+    system->A[system->assembly.size] = value;
+    addSparsePair(&system->assembly, col, row);
   }
-
-  sData->Ai[nth] = col;
-  sData->Ax[nth] = value;
 }
 
-#endif
+static void setBElement(int row, double value, LINEAR_SYSTEM_DATA* system, threadData_t *threadData)
+{
+  system->b[row] = value;
+}

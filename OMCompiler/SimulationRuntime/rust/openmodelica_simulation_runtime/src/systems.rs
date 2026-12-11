@@ -344,7 +344,6 @@ pub fn apply_solver_flags(si: &mut SIMULATION_INFO, f: &openmodelica_sim_meta::s
         si.nlsMethod = match nls {
             Nls::Hybrid => NLS_HYBRID,
             Nls::Kinsol => NLS_KINSOL,
-            Nls::KinsolB => NLS_KINSOL_B,
             Nls::Newton => NLS_NEWTON,
             Nls::Mixed => NLS_MIXED,
             Nls::Homotopy => NLS_HOMOTOPY,

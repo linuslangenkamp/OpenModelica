@@ -49,6 +49,7 @@
 #include "../../util/write_csv.h"
 
 #include "nonlinearSystem.h"
+#include "scaling.h"
 #include "nonlinearSolverHomotopy.h"
 #include "nonlinearSolverHybrd.h"
 #include "linearSolverLapack.h"
@@ -60,6 +61,7 @@
 typedef struct DATA_HOMOTOPY
 {
   modelica_boolean initialized;
+  const SCALING_DATA *scaled;
 
   size_t n; /* dimension; n == size */
   size_t m; /* dimension: m == size+1 */
@@ -69,14 +71,9 @@ typedef struct DATA_HOMOTOPY
 
   double error_f_sqrd;
 
-  double* resScaling; /* residual scaling */
-  double* fvecScaled; /* function values scaled */
-  double* hvecScaled; /* function values scaled */
-  double* dxScaled;   /* scaled solution vector */
 
   double* minValue; /* min-attribute of variable, only pointer */
   double* maxValue; /* max-attribute of variable, only pointer */
-  double* xScaling; /* nominal-attrbute [x.nominal,lambda.nominal] with lambda.nominal=1.0 */
 
   /* used in wrapper_*/
   double* f1;
@@ -155,26 +152,11 @@ DATA_HOMOTOPY* allocateHomotopyData(size_t size, NLS_USERDATA* userData)
   DATA_HOMOTOPY* homotopyData = (DATA_HOMOTOPY*) malloc(sizeof(DATA_HOMOTOPY));
   assertStreamPrint(NULL, NULL != homotopyData, "allocationHomotopyData() failed!");
 
-  /* fJac/fJacx0/debug_fJac receive evalJacobian's dense output, which is
-   * strided by the analytic Jacobian's OWN sizeCols -- this can exceed the
-   * NLS's genuine unknown count `size` for a partial-slice Jacobian that
-   * needs extra addressable (but not genuinely-unknown) seed columns for
-   * symbolic subscript correctness (see NBJacobian.mo's
-   * partialSliceSeedCandidates whole-array fallback). Size those three
-   * buffers off the larger of the two so evalJacobian never writes past the
-   * allocation; every other field below stays sized to the genuine `size`
-   * (the Newton/homotopy iteration itself must never see phantom unknowns). */
-  size_t jacCols = size + 1;
-  if (userData != NULL && userData->analyticJacobian != NULL &&
-      (size_t)userData->analyticJacobian->sizeCols > jacCols) {
-    jacCols = (size_t)userData->analyticJacobian->sizeCols;
-  }
+  const size_t jacCols = size + 1;
 
   homotopyData->initialized = FALSE;
   homotopyData->n = size;
   homotopyData->m = size + 1;
-  homotopyData->xtol_sqrd = newtonXTol*newtonXTol;
-  homotopyData->ftol_sqrd = newtonFTol*newtonFTol;
 
   homotopyData->error_f_sqrd = 0;
 
@@ -182,13 +164,7 @@ DATA_HOMOTOPY* allocateHomotopyData(size_t size, NLS_USERDATA* userData)
   homotopyData->numberOfIterations = 0;
   homotopyData->numberOfFunctionEvaluations = 0;
 
-  homotopyData->resScaling = (double*) calloc(size,sizeof(double));
-  homotopyData->fvecScaled = (double*) calloc(size,sizeof(double));
-  homotopyData->hvecScaled = (double*) calloc(size,sizeof(double));
-  homotopyData->dxScaled = (double*) calloc(size,sizeof(double));
 
-  /* indexed up to jacobian->sizeCols in getAnalyticalJacobianHomotopy's column-scaling loop */
-  homotopyData->xScaling = (double*) calloc(jacCols,sizeof(double));
 
   homotopyData->f1 = (double*) calloc(size,sizeof(double));
   homotopyData->f2 = (double*) calloc(size,sizeof(double));
@@ -240,9 +216,6 @@ DATA_HOMOTOPY* allocateHomotopyData(size_t size, NLS_USERDATA* userData)
  */
 void freeHomotopyData(DATA_HOMOTOPY* homotopyData)
 {
-  free(homotopyData->resScaling);
-  free(homotopyData->fvecScaled);
-  free(homotopyData->hvecScaled);
   free(homotopyData->x);
   free(homotopyData->debug_dx);
   free(homotopyData->finit);
@@ -257,7 +230,6 @@ void freeHomotopyData(DATA_HOMOTOPY* homotopyData)
   free(homotopyData->x0);
   free(homotopyData->xStart);
   free(homotopyData->x1);
-  free(homotopyData->dxScaled);
 
   /* homotopy */
   free(homotopyData->fx0);
@@ -272,7 +244,6 @@ void freeHomotopyData(DATA_HOMOTOPY* homotopyData)
   free(homotopyData->dy0);
   free(homotopyData->dy1);
   free(homotopyData->dy2);
-  free(homotopyData->xScaling);
   free(homotopyData->ones);
 
   /* linear system */
@@ -302,7 +273,7 @@ void printUnknowns(int logName, DATA_HOMOTOPY *solverData)
   for(i=0; i<solverData->n; i++)
     infoStreamPrint(logName, 0, "[%2ld] %30s  = %16.8g\t\t nom = %16.8g\t\t min = %16.8g\t\t max = %16.8g", i+1,
                     modelInfoGetEquationVar(&data->modelData->modelDataXml,eqSystemNumber, i),
-                    solverData->x[i], solverData->xScaling[i], solverData->minValue[i], solverData->maxValue[i]);
+                    solverData->x[i], solverData->scaled->positiveNominal[i], solverData->minValue[i], solverData->maxValue[i]);
   messageClose(logName);
 }
 
@@ -336,16 +307,16 @@ void printHomotopyUnknowns(int logName, DATA_HOMOTOPY *solverData)
   for(i=0; i<solverData->n; i++)
     infoStreamPrint(logName, 0, "[%2ld] %30s  = %16.8g\t\t nom = %16.8g\t\t min = %16.8g\t\t max = %16.8g", i+1,
                     modelInfoGetEquationVar(&data->modelData->modelDataXml,eqSystemNumber, i),
-                    solverData->y0[i], solverData->xScaling[i], solverData->minValue[i], solverData->maxValue[i]);
+                    solverData->y0[i], solverData->scaled->positiveNominal[i], solverData->minValue[i], solverData->maxValue[i]);
   if (solverData->initHomotopy) {
     infoStreamPrint(logName, 0, "[%2ld] %30s  = %16.8g\t\t nom = %16.8g\t\t min = %16.8g\t\t max = %16.8g", i+1,
                     modelInfoGetEquationVar(&data->modelData->modelDataXml,eqSystemNumber, i),
-                    solverData->y0[i], solverData->xScaling[i], solverData->minValue[i], solverData->maxValue[i]);
+                    solverData->y0[i], solverData->scaled->positiveNominal[i], solverData->minValue[i], solverData->maxValue[i]);
   }
   else {
     infoStreamPrint(logName, 0, "[%2ld] %30s  = %16.8g\t\t nom = %16.8g", i+1,
                     "LAMBDA",
-                    solverData->y0[solverData->n], solverData->xScaling[solverData->n]);
+                    solverData->y0[solverData->n], 1.0);
   }
   messageClose(logName);
 }
@@ -600,18 +571,6 @@ double vecMaxNorm(int n, double *x)
 /**
  * @brief Sets all infs and nans of a vector to 1.
  */
-void vecMakeFinite(int n, double *a)
-{
-  for (int i = 0; i < n; i++)
-  {
-    if (!isfinite(a[i]))
-    {
-      warningStreamPrint(OMC_LOG_NLS_V, 0, "Entry of scaling vector is inf or nan. Element will be set to 1.0.");
-      a[i] = 1;
-    }
-  }
-}
-
 void vecAdd(int n, double *a, double *b, double *c)
 {
   int i;
@@ -672,20 +631,6 @@ int isNotEqualVectorInt(int n, modelica_boolean *a, modelica_boolean *b)
   return isNotEqual;
 }
 
-void vecMultScaling(int n, double *a, double *b, double *c)
-{
-  int i;
-  for (i=0;i<n;i++)
-    c[i] = (fabs(b[i])>0 ? a[i]*fabs(b[i]):a[i]);
-}
-
-void vecDivScaling(int n, double *a, double *b, double *c)
-{
-  int i;
-  for (i=0;i<n;i++)
-    c[i] = (fabs(b[i])>0 ? a[i]/fabs(b[i]):a[i]);
-}
-
 void vecNormalize(int n, double *a, double *b)
 {
   int i;
@@ -725,17 +670,6 @@ void matVecMult(int n, int m, double *A, double *b, double *c)
 }
 
 /* Matrix has dimension [n x m], vector [m] */
-void matVecMultAbs(int n, int m, double *A, double *b, double *c)
-{
-  int i, j;
-  for (i=0;i<n;i++)
-    c[i] = 0.0;
-  for (j=0;j<m;j++) {
-    for (i=0;i<n;i++)
-      c[i] += fabs(A[i+j*(m-1)]*b[j]);
-  }
-}
-
 /* Matrix has dimension [n x (n+1)] */
 void matVecMultBB(int n, double *A, double *b, double *c)
 {
@@ -749,17 +683,6 @@ void matVecMultBB(int n, double *A, double *b, double *c)
 }
 
 /* Matrix has dimension [n x (n+1)] */
-void matVecMultAbsBB(int n, double *A, double *b, double *c)
-{
-  int i, j;
-  for (i=0;i<n;i++)
-    c[i] = 0.0;
-  for (j=0;j<n;j++) {
-    for (i=0;i<n;i++)
-      c[i] += fabs(A[i+j*n]*b[j]);
-  }
-}
-
 /* Matrix has dimension [n x (n+1)] */
 void matAddBB(int n, double* A, double* B, double* C)
 {
@@ -781,39 +704,6 @@ void matDiffBB(int n, double* A, double* B, double* C)
 }
 
 /* Matrix has dimension [n x m] */
-void scaleMatrixRows(int n, int m, double *A)
-{
-  const double delta = 0; /* This might be changed to sqrt(DBL_EPSILON) */
-  int i, j;
-  double* rowsMax = (double*) calloc(n,sizeof(double));
-
-  for (i=0;i<n;i++)
-    rowsMax[i] = 0;
-
-  /* find maximum of each row */
-  for (j=0;j<n;j++) {
-    for (i=0;i<n;i++) {
-      if (fabs(A[i+j*(m-1)]) > rowsMax[i]) {
-         rowsMax[i] = fabs(A[i+j*(m-1)]);
-      }
-    }
-  }
-
-  /* remove zero normailzation */
-  for (i=0;i<n;i++) {
-    if (rowsMax[i] <= delta)
-      rowsMax[i] = 1.0;
-  }
-
-  /* scale matrix */
-  for (j=0;j<m;j++) {
-    for (i=0;i<n;i++)
-      A[i+j*(m-1)] /= rowsMax[i];
-  }
-
-  free(rowsMax);
-}
-
 /* Build the newton matrix for the corrector step with orthogonal backtrace strategy */
 void orthogonalBacktraceMatrix(DATA_HOMOTOPY* solverData, double* hJac, double* hvec, double* v, double* hJac2, int n, int m)
 {
@@ -841,171 +731,44 @@ void orthogonalBacktraceMatrix(DATA_HOMOTOPY* solverData, double* hJac, double* 
  *          bbachmann: introduce scaling factor
  *
  */
-int getAnalyticalJacobianHomotopy(DATA_HOMOTOPY* solverData, double* jac)
-{
-  int j,k,l,ii;
-  DATA* data = solverData->userData->data;
-  threadData_t *threadData = solverData->userData->threadData;
-  JACOBIAN* jacobian = solverData->userData->analyticJacobian;
-  const SPARSE_PATTERN* sp = jacobian->sparsePattern;
-
-  /* call generic dense Jacobian */
-  evalJacobian(data, threadData, jacobian, NULL, jac, TRUE);
-
-  if (!sp) return 0; /* pattern removed; jac is zeroed, solver will fail numerically */
-
-  /* apply scaling to each column; must use the same row stride evalJacobian
-   * used to fill jac (min(sizeRows, sizeCols), not always sizeCols -- see
-   * jacobian_util.c:evalJacobian). Using sizeCols unconditionally here
-   * misaligns every scaling write whenever sizeCols > sizeRows (a genuinely
-   * rectangular Jacobian, not just NLS's "auxiliary rows beyond sizeCols"
-   * case), corrupting entries evalJacobian never touched while leaving the
-   * real ones unscaled. */
-  {
-    const int denseRows = jacobian->sizeRows < jacobian->sizeCols ? jacobian->sizeRows : jacobian->sizeCols;
-    for (j = 0; j < jacobian->sizeCols; j++) {
-      for (ii = sp->leadindex[j]; ii < sp->leadindex[j+1]; ii++) {
-        l = sp->index[ii];
-        if (l >= denseRows) continue; /* skip auxiliary rows */
-        k = j*denseRows + l;
-        jac[k] *= solverData->xScaling[j];
-      }
-    }
-  }
-
-  return 0;
-}
-
-/*! \fn getNumericalJacobianHomotopy
- *
- *  function calculates a jacobian matrix by
- *  numerical method finite differences
- *  \author bbachmann
- *
-*/
-static int getNumericalJacobianHomotopy(DATA_HOMOTOPY* solverData, double *x, double *fJac)
-{
-  const double delta_h = sqrt(DBL_EPSILON*2e1);
-  double delta_hh;
-  double xsave;
-  int i,j,l;
-  int N;
-  double* f1;
-  int (*f) (struct DATA_HOMOTOPY*, double*, double*);
-
-  if (solverData->initHomotopy) {
-    N = solverData->n + 1;  /* also calculate the lambda column */
-    f1 = solverData->hvec;  /* homotopy function values solverData->hvec must be set outside this function based on x */
-    f = solverData->h_function;
-  } else {
-    N = solverData->n;      /* calculate jacobian without the lambda column */
-    f1 = solverData->f1;    /* normal function values solverData->f1 must be set outside this function based on x */
-    f = solverData->casualTearingSet ? solverData->f_con : solverData->f;
-  }
-
-  for(i = 0; i < N; i++) {
-    xsave = x[i];
-    delta_hh = delta_h * (fabs(xsave) + 1.0);
-    if ((xsave + delta_hh >= solverData->maxValue[i]))
-      delta_hh *= -1;
-    x[i] += delta_hh;
-    /* Calculate scaled difference quotient */
-    delta_hh = 1. / delta_hh * solverData->xScaling[i];
-    f(solverData, x, solverData->f2);
-
-    for(j = 0; j < solverData->n; j++) {
-      l = i * solverData->n + j;
-      fJac[l] = (solverData->f2[j] - f1[j]) * delta_hh;
-    }
-    x[i] = xsave;
-  }
-  return 0;
-}
-
-/*! \fn wrapper_fvec for the residual Function
- *   tensolve calls for the subroutine fcn(n, x, fvec, iflag, data)
- *
- *  \author bbachmann
- *
- */
 static int wrapper_fvec(DATA_HOMOTOPY* solverData, double* x, double* f)
 {
-  DATA* data = solverData->userData->data;
-  threadData_t* threadData = solverData->userData->threadData;
-  NONLINEAR_SYSTEM_DATA* nlsData = solverData->userData->nlsData;
-  RESIDUAL_USERDATA resUserData = {.data=data, .threadData=threadData, .solverData=NULL};
-  int iflag = 0;
-
-  /* TODO: change input to residualFunc from data to systemData */
-  nlsData->residualFunc(&resUserData, x, f, &iflag);
+  const int status = scalingResidual(solverData->scaled, x, f);
   solverData->numberOfFunctionEvaluations++;
-
+  if (status == SCALING_EVAL_FAILED)
+    omc_throw_again(solverData->userData->threadData);
   return 0;
 }
 
-/*! \fn wrapper_fvec_constraints for the residual Function
- *   tensolve calls for the subroutine fcn(n, x, fvec, iflag, data)
- *
- *  \author ptaeuber
- *
- */
 int wrapper_fvec_constraints(DATA_HOMOTOPY* solverData, double* x, double* f)
 {
-  DATA* data = solverData->userData->data;
-  threadData_t* threadData = solverData->userData->threadData;
-  NONLINEAR_SYSTEM_DATA* nlsData = solverData->userData->nlsData;
-  RESIDUAL_USERDATA resUserData = {.data=data, .threadData=threadData, .solverData=NULL};
-  int iflag = 0;
-  int retVal;
-
-  /* TODO: change input to residualFunc from data to systemData */
-  retVal = nlsData->residualFuncConstraints(&resUserData, x, f, &iflag);
   solverData->numberOfFunctionEvaluations++;
-
-  return retVal;
+  return scalingResidual(solverData->scaled, x, f);
 }
 
-/*! \fn wrapper_fvec_der for the residual Function
- *   tensolve calls for the subroutine fcn(n, x, fvec, iflag, data)
- *
- *  \author bbachmann
- *
- */
 static int wrapper_fvec_der(DATA_HOMOTOPY* solverData, double* x, double* fJac)
 {
-  NONLINEAR_SYSTEM_DATA* nlsData = solverData->userData->nlsData;
-
-  /* performance measurement */
-  rt_ext_tp_tick(&nlsData->jacobianTimeClock);
-
-  /* calculate jacobian */
-  if(nlsData->jacobianIndex != -1)
-  {
-    /* !!!!!!!!!!! Be sure that actual x is used !!!!!!!!!!! */
-    getAnalyticalJacobianHomotopy(solverData, fJac);
-  }
-  else
-  {
-    getNumericalJacobianHomotopy(solverData, x, fJac);
-  }
-
+  SYSTEM_MATRIX matrix = {.format = OMC_MATRIX_DENSE, .rows = solverData->n,
+    .columns = solverData->initHomotopy ? solverData->m : solverData->n,
+    .leadingDimension = solverData->n, .values = fJac};
+  const int status = scalingJacobian(solverData->scaled, x, &matrix, FALSE);
+  if (status == SCALING_EVAL_FAILED)
+    omc_throw_again(solverData->userData->threadData);
   if(OMC_ACTIVE_STREAM(OMC_LOG_NLS_JAC_TEST))
   {
-    int n = solverData->n;
-    /* debugMatrixDouble(OMC_LOG_NLS_JAC_TEST,"analytical jacobian:",fJac, n, n+1); */
-    getNumericalJacobianHomotopy(solverData, x, solverData->debug_fJac);
-    /* debugMatrixDouble(OMC_LOG_NLS_JAC_TEST,"numerical jacobian:",solverData->debug_fJac, n, n+1); */
-    matDiffBB(n, fJac, solverData->debug_fJac, solverData->debug_fJac);
-    /* debugMatrixDouble(OMC_LOG_NLS_JAC_TEST,"Difference of jacobians:",solverData->debug_fJac, n, n+1); */
-    debugDouble(OMC_LOG_NLS_JAC_TEST,"error between analytical and numerical jacobian = ", vecMaxNorm(n*n, solverData->debug_fJac));
-    vecDivScaling(n*(n+1), solverData->debug_fJac , fJac, solverData->debug_fJac);
-    debugDouble(OMC_LOG_NLS_JAC_TEST,"relative error between analytical and numerical jacobian = ", vecMaxNorm(n*n, solverData->debug_fJac));
-    messageClose(OMC_LOG_NLS_JAC_TEST); // FIXME what does this belong to?
+    const int n = solverData->n;
+    matrix.values = solverData->debug_fJac;
+    if (scalingJacobian(solverData->scaled, x, &matrix, TRUE) == SCALING_EVAL_FAILED)
+      omc_throw_again(solverData->userData->threadData);
+    for (int k = 0; k < n * matrix.columns; k++)
+      solverData->debug_fJac[k] = fJac[k] - solverData->debug_fJac[k];
+    debugDouble(OMC_LOG_NLS_JAC_TEST, "error between analytical and numerical jacobian = ", vecMaxNorm(n*n, solverData->debug_fJac));
+    for (int k = 0; k < n * matrix.columns; k++)
+      if (fabs(fJac[k]) > 0.0)
+        solverData->debug_fJac[k] /= fabs(fJac[k]);
+    debugDouble(OMC_LOG_NLS_JAC_TEST, "relative error between analytical and numerical jacobian = ", vecMaxNorm(n*n, solverData->debug_fJac));
+    messageClose(OMC_LOG_NLS_JAC_TEST);
   }
-  /* performance measurement and statistics */
-  nlsData->jacobianTime += rt_ext_tp_tock(&(nlsData->jacobianTimeClock));
-  nlsData->numberOfJEval++;
-
   return 0;
 }
 
@@ -1058,7 +821,7 @@ static int wrapper_fvec_homotopy_fixpoint(DATA_HOMOTOPY* solverData, double* x, 
   /* Fixpoint homotopy */
   wrapper_fvec(solverData, x, solverData->f1);
   for (i=0; i<n; i++){
-    h[i] = x[n]*solverData->f1[i] + (1-x[n]) * (x[i]-solverData->x0[i]);
+    h[i] = x[n]*solverData->f1[i] + (1-x[n]) * solverData->scaled->fixedPoint[i] * (x[i]-solverData->x0[i]);
   }
 
   return 0;
@@ -1080,9 +843,8 @@ static int wrapper_fvec_homotopy_fixpoint_der(DATA_HOMOTOPY* solverData, double*
     for (j=0; j<n; j++) {
       hJac[i+ j * n] = x[n]*hJac[i+ j * n];
     }
-    /* the columns of hJac are scaled with xScaling, so is the identity */
-    hJac[i+ i * n] = hJac[i+ i * n] + (1-x[n]) * solverData->xScaling[i];
-    hJac[i+ n * n] = solverData->f1[i]-(x[i] - solverData->x0[i]);
+    hJac[i+ i * n] = hJac[i+ i * n] + (1-x[n]) * solverData->scaled->fixedPoint[i];
+    hJac[i+ n * n] = solverData->f1[i]-solverData->scaled->fixedPoint[i] * (x[i] - solverData->x0[i]);
   }
   return 0;
 }
@@ -1379,8 +1141,7 @@ static int newtonAlgorithm(DATA_HOMOTOPY* solverData, double* x)
 
   /* calculated error of function values */
   error_f_sqrd = vec2NormSqrd(solverData->n, solverData->f1);
-  vecDivScaling(solverData->n, solverData->f1, solverData->resScaling, solverData->fvecScaled);
-  error_f_sqrd_scaled = vec2NormSqrd(solverData->n, solverData->fvecScaled);
+  error_f_sqrd_scaled = vec2NormSqrd(solverData->n, solverData->f1);
 
   while(1)
   {
@@ -1404,8 +1165,6 @@ static int newtonAlgorithm(DATA_HOMOTOPY* solverData, double* x)
     }
     else
     {
-      /* Scaling back to original variables */
-      vecMultScaling(solverData->m, solverData->dy0, solverData->xScaling, solverData->dy0);
       /* try full Newton step */
       vecAdd(solverData->n, x, solverData->dy0, solverData->x1);
       printNewtonStep(OMC_LOG_NLS_V, solverData);
@@ -1452,8 +1211,7 @@ static int newtonAlgorithm(DATA_HOMOTOPY* solverData, double* x)
       grad_f = -2.0*error_f_sqrd;
       grad_f_scaled = -2.0*error_f_sqrd_scaled;
       error_f1_sqrd = vec2NormSqrd(solverData->n, solverData->f1);
-      vecDivScaling(solverData->n, solverData->f1, solverData->resScaling, solverData->f2);
-      error_f1_sqrd_scaled = vec2NormSqrd(solverData->n, solverData->f2);
+      error_f1_sqrd_scaled = error_f1_sqrd;
       debugDouble(OMC_LOG_NLS_V, "Need to damp, grad_f = ", grad_f);
       debugDouble(OMC_LOG_NLS_V, "Need to damp, error_f = ", sqrt(error_f_sqrd));
       debugDouble(OMC_LOG_NLS_V, "Need to damp this!! lambda1 = ", lambda1);
@@ -1542,19 +1300,17 @@ static int newtonAlgorithm(DATA_HOMOTOPY* solverData, double* x)
     }
 
     /* Calculate different error measurements */
-    vecDivScaling(solverData->n, solverData->f1, solverData->resScaling, solverData->fvecScaled);
     debugVectorDouble(OMC_LOG_NLS_V, "function values:",solverData->f1, n);
-    debugVectorDouble(OMC_LOG_NLS_V, "scaled function values:",solverData->fvecScaled, n);
+    debugVectorDouble(OMC_LOG_NLS_V, "scaled function values:",solverData->f1, n);
 
     /* update delta_x_sqrd, error_f_sqrd */
-    vecDivScaling(solverData->n, solverData->dy0, solverData->xScaling, solverData->dxScaled);
     delta_x_sqrd        = vec2NormSqrd(solverData->n, solverData->dy0);
-    delta_x_sqrd_scaled = vec2NormSqrd(solverData->n, solverData->dxScaled);
+    delta_x_sqrd_scaled = vec2NormSqrd(solverData->n, solverData->dy0);
 
     error_f_old = error_f_sqrd;
     error_f_old_scaled = error_f_sqrd_scaled;
     error_f_sqrd        = vec2NormSqrd(solverData->n, solverData->f1);
-    error_f_sqrd_scaled = vec2NormSqrd(solverData->n, solverData->fvecScaled);
+    error_f_sqrd_scaled = vec2NormSqrd(solverData->n, solverData->f1);
 
     countNegativeSteps += (error_f_sqrd > 10*error_f_old);
     /* a cycle within the less accuracy band is left to the other exits */
@@ -1711,10 +1467,6 @@ static int newtonAlgorithm(DATA_HOMOTOPY* solverData, double* x)
       break;
     }
     vecCopy(n, solverData->f1, solverData->fJac + n*n);
-    /* calculate scaling factor of residuals */
-    matVecMultAbsBB(solverData->n, solverData->fJac, solverData->ones, solverData->resScaling);
-    debugVectorDouble(OMC_LOG_NLS_JAC, "residuum scaling:", solverData->resScaling, solverData->n);
-    scaleMatrixRows(solverData->n, solverData->m, solverData->fJac);
     vecCopy(n, solverData->fJac + n*n, solverData->dy0);
   }
   /* update statistics, also of a run that failed */
@@ -1849,7 +1601,6 @@ static int homotopyAlgorithm(DATA_HOMOTOPY* solverData, double *x)
     OMC_TRY_INTERNAL(simulationJumpBuffer)
       solverData->hJac_dh(solverData, solverData->y0, solverData->hJac);
       debugMatrixDouble(OMC_LOG_NLS_JAC,"Jacobian hJac:",solverData->hJac, solverData->n, solverData->n+1);
-      scaleMatrixRows(solverData->n, solverData->m, solverData->hJac);
       debugMatrixDouble(OMC_LOG_NLS_JAC,"Jacobian hJac after scaling:",solverData->hJac, solverData->n, solverData->n+1);
       assert = 0;
       pos = -1; /* stable solution algorithm for solving a generalized over-determined linear system */
@@ -1881,9 +1632,8 @@ static int homotopyAlgorithm(DATA_HOMOTOPY* solverData, double *x)
         return -1;
       }
       /* Scaling back to original variables */
-      vecMultScaling(solverData->m, solverData->dy0, solverData->xScaling, solverData->dy0);
-      debugVectorDouble(OMC_LOG_NLS_HOMOTOPY, "tangent vector with original scaling:", solverData->dy0, solverData->m);
-      debugDouble(OMC_LOG_NLS_HOMOTOPY,"length of tangent vector with original scaling: ", vec2Norm(solverData->m, solverData->dy0));
+      debugVectorDouble(OMC_LOG_NLS_HOMOTOPY, "tangent vector:", solverData->dy0, solverData->m);
+      debugDouble(OMC_LOG_NLS_HOMOTOPY,"length of tangent vector: ", vec2Norm(solverData->m, solverData->dy0));
       // vecNormalize(solverData->m, solverData->dy0, solverData->dy0);
       // debugVectorDouble(OMC_LOG_NLS_HOMOTOPY, "normalized tangent vector:", solverData->dy0, solverData->m);
       // debugDouble(OMC_LOG_NLS_HOMOTOPY,"length of normalized tangent vector: ", vec2Norm(solverData->m, solverData->dy0));
@@ -1944,7 +1694,6 @@ static int homotopyAlgorithm(DATA_HOMOTOPY* solverData, double *x)
     }
     vecCopy(solverData->m, solverData->y1, solverData->y2);
     vecCopy(solverData->m, solverData->y1, solverData->yt);
-    vecCopy(solverData->n, solverData->hvec, solverData->hvecScaled);
 
     solverData->tau = tau;
     printHomotopyPredictorStep(OMC_LOG_NLS_HOMOTOPY, solverData);
@@ -1961,7 +1710,7 @@ static int homotopyAlgorithm(DATA_HOMOTOPY* solverData, double *x)
       debugDouble(OMC_LOG_NLS_HOMOTOPY, "Set tolerance homHEps to newtonFTol =", newtonFTol);
       correctorStrategy = 1;
       pos = solverData->n;
-      hEps = newtonFTol;
+      hEps = solverData->scaled->ftol;
     }
 
     if (correctorStrategy==1)
@@ -1974,7 +1723,7 @@ static int homotopyAlgorithm(DATA_HOMOTOPY* solverData, double *x)
     for(j=0;j<maxiter;j++)
     {
       debugInt(OMC_LOG_NLS_HOMOTOPY, "Iteration: ", j+1);
-      if (vec2Norm(solverData->n, solverData->hvec)<hEps || vec2Norm(solverData->n, solverData->hvecScaled)<hEps)
+      if (vec2Norm(solverData->n, solverData->hvec)<hEps)
       {
         debugString(OMC_LOG_NLS_HOMOTOPY, "step accepted!");
         stepAccept = 1;
@@ -2002,15 +1751,12 @@ static int homotopyAlgorithm(DATA_HOMOTOPY* solverData, double *x)
         correctorFailed = 1;
         break;
       }
-      matVecMultAbs(solverData->n, solverData->m, solverData->hJac, solverData->ones, solverData->resScaling);
-      debugVectorDouble(OMC_LOG_NLS_HOMOTOPY, "residuum scaling of function h:", solverData->resScaling, solverData->n);
 
       if (correctorStrategy==1) // fix one coordinate
       {
         /* copy vector h to column "pos" of the jacobian */
         debugVectorDouble(OMC_LOG_NLS_HOMOTOPY, "copy vector hvec to column 'pos' of the jacobian:", solverData->hvec, solverData->n);
         vecCopy(solverData->n, solverData->hvec, solverData->hJac + pos*solverData->n);
-        scaleMatrixRows(solverData->n, solverData->m, solverData->hJac);
         if (solveSystemWithTotalPivotSearch(data, solverData->n, solverData->dy1, solverData->hJac, solverData->indRow, solverData->indCol, &pos, &rank, solverData->casualTearingSet) == -1)
         {
           debugString(OMC_LOG_NLS_HOMOTOPY, "step NOT accepted, because solveSystemWithTotalPivotSearch failed!");
@@ -2022,7 +1768,6 @@ static int homotopyAlgorithm(DATA_HOMOTOPY* solverData, double *x)
       }
       else // go back in orthogonal direction to tangent vector
       {
-        scaleMatrixRows(solverData->n+1, solverData->m+1, solverData->hJac2);
         pos = solverData->n+1;
         if (solveSystemWithTotalPivotSearch(data, solverData->n+1, solverData->dy1, solverData->hJac2, solverData->indRow, solverData->indCol, &pos, &rank, solverData->casualTearingSet) == -1)
         {
@@ -2034,8 +1779,7 @@ static int homotopyAlgorithm(DATA_HOMOTOPY* solverData, double *x)
       }
 
       /* Scaling back to original variables */
-      vecMultScaling(solverData->m, solverData->dy1, solverData->xScaling, solverData->dy1);
-      debugVectorDouble(OMC_LOG_NLS_HOMOTOPY, "solution (original scaling):", solverData->dy1, solverData->m);
+      debugVectorDouble(OMC_LOG_NLS_HOMOTOPY, "solution:", solverData->dy1, solverData->m);
 
       vecAdd(solverData->m, solverData->y1, solverData->dy1, solverData->y2);
       vecCopy(solverData->m, solverData->y2, solverData->y1);
@@ -2054,16 +1798,15 @@ static int homotopyAlgorithm(DATA_HOMOTOPY* solverData, double *x)
         break;
       }
       /* Calculate different error measurements */
-      vecDivScaling(solverData->n, solverData->hvec, solverData->resScaling, solverData->hvecScaled);
 
       delta_x        = vec2Norm(solverData->m, solverData->dy1);
       error_h        = vec2Norm(solverData->n, solverData->hvec);
-      error_h_scaled = vec2Norm(solverData->n, solverData->hvecScaled);
+      error_h_scaled = vec2Norm(solverData->n, solverData->hvec);
 
 
       /* debug information */
       debugVectorDouble(OMC_LOG_NLS_HOMOTOPY,"function values:",solverData->hvec, n);
-      debugVectorDouble(OMC_LOG_NLS_HOMOTOPY,"scaled function values:",solverData->hvecScaled, n);
+      debugVectorDouble(OMC_LOG_NLS_HOMOTOPY,"scaled function values:",solverData->hvec, n);
 
       debugString(OMC_LOG_NLS_HOMOTOPY, "error measurements:");
       debugDouble(OMC_LOG_NLS_HOMOTOPY, "delta_x        =", delta_x);
@@ -2169,9 +1912,12 @@ static int homotopyAlgorithm(DATA_HOMOTOPY* solverData, double *x)
  * @param nlsData             Non-linear system data.
 * @return NLS_SOLVER_STATUS   Return NLS_SOLVED on success and NLS_FAILED otherwise.
  */
-NLS_SOLVER_STATUS solveHomotopy(DATA *data, threadData_t *threadData, NONLINEAR_SYSTEM_DATA* nlsData)
+NLS_SOLVER_STATUS solveHomotopy(DATA *data, threadData_t *threadData, NONLINEAR_SYSTEM_DATA* nlsData, const SCALING_DATA *scaled)
 {
   DATA_HOMOTOPY* homotopyData = (DATA_HOMOTOPY*)(nlsData->solverData);
+  homotopyData->scaled = scaled;
+  homotopyData->ftol_sqrd = scaled->ftol * scaled->ftol;
+  homotopyData->xtol_sqrd = scaled->xtol * scaled->xtol;
   DATA_HYBRD* solverDataHybrid;
   homotopyData->userData->threadData = threadData;
 
@@ -2193,7 +1939,7 @@ NLS_SOLVER_STATUS solveHomotopy(DATA *data, threadData_t *threadData, NONLINEAR_
   int tries = 0;
   int runHomotopy = 0;
   int skipNewton = 0;
-  homotopyData->casualTearingSet = nlsData->strictTearingFunctionCall != NULL;
+  homotopyData->casualTearingSet = scaled->casualTearingSet;
   int constraintViolated;
   homotopyData->initHomotopy = nlsData->initHomotopy;
 
@@ -2207,8 +1953,8 @@ NLS_SOLVER_STATUS solveHomotopy(DATA *data, threadData_t *threadData, NONLINEAR_
   homotopyData->eqSystemNumber = nlsData->equationIndex;
   homotopyData->mixedSystem = mixedSystem;
   homotopyData->timeValue = data->localData[0]->timeValue;
-  homotopyData->minValue = nlsData->min;
-  homotopyData->maxValue = nlsData->max;
+  homotopyData->minValue = scaled->min;
+  homotopyData->maxValue = scaled->max;
   homotopyData->info = 0;
 
   vecConst(homotopyData->m,1.0,homotopyData->ones);
@@ -2228,11 +1974,11 @@ NLS_SOLVER_STATUS solveHomotopy(DATA *data, threadData_t *threadData, NONLINEAR_
   /* set x vector */
   if(data->simulationInfo->discreteCall)
   {
-    vecCopy(homotopyData->n, nlsData->nlsx, homotopyData->xStart);
+    vecCopy(homotopyData->n, scaled->nlsx, homotopyData->xStart);
     debugVectorDouble(OMC_LOG_NLS_V,"System values", homotopyData->xStart, homotopyData->n);
   } else
   {
-    vecCopy(homotopyData->n, nlsData->nlsxExtrapolation, homotopyData->xStart);
+    vecCopy(homotopyData->n, scaled->nlsxExtrapolation, homotopyData->xStart);
     debugVectorDouble(OMC_LOG_NLS_V,"System extrapolation", homotopyData->xStart, homotopyData->n);
   }
   vecCopy(homotopyData->n, homotopyData->xStart, homotopyData->x0);
@@ -2246,14 +1992,6 @@ NLS_SOLVER_STATUS solveHomotopy(DATA *data, threadData_t *threadData, NONLINEAR_
     homotopyData->x[homotopyData->n] = 0.0;
     homotopyData->x1[homotopyData->n] = 0.0;
   }
-  /* Use actual working point for scaling */
-  for (i=0;i<homotopyData->n;i++){
-    homotopyData->xScaling[i] = fmax(nlsData->positiveNominal[i],fabs(homotopyData->x0[i]));
-  }
-  homotopyData->xScaling[homotopyData->n] = 1.0;
-
-  debugVectorDouble(OMC_LOG_NLS_V,"Nominal values", nlsData->positiveNominal, homotopyData->n);
-  debugVectorDouble(OMC_LOG_NLS_V,"Scaling values", homotopyData->xScaling, homotopyData->m);
 
 
   if (!homotopyData->initHomotopy) {
@@ -2288,15 +2026,14 @@ NLS_SOLVER_STATUS solveHomotopy(DATA *data, threadData_t *threadData, NONLINEAR_
       if (!OMC_ERROR_RAISED()) {
       /* Try to get out of here!!! */
       error_f_sqrd        = vec2NormSqrd(homotopyData->n, homotopyData->f1);
-      vecDivScaling(homotopyData->n, homotopyData->f1, homotopyData->resScaling, homotopyData->fvecScaled);
-      error_f_sqrd_scaled = vec2NormSqrd(homotopyData->n, homotopyData->fvecScaled);
+      error_f_sqrd_scaled = vec2NormSqrd(homotopyData->n, homotopyData->f1);
 
       if (error_f_sqrd < homotopyData->ftol_sqrd*1e-4 || error_f_sqrd_scaled < homotopyData->ftol_sqrd*1e-4)
       {
         success = NLS_SOLVED;
         /* take the solution */
         vecCopy(homotopyData->n, homotopyData->x0, homotopyData->x);
-        vecCopy(homotopyData->n, homotopyData->x, nlsData->nlsx);
+        vecCopy(homotopyData->n, homotopyData->x, scaled->nlsx);
         /* reset continous flag */
         data->simulationInfo->solveContinuous = 0;
         assert = 0;
@@ -2308,11 +2045,6 @@ NLS_SOLVER_STATUS solveHomotopy(DATA *data, threadData_t *threadData, NONLINEAR_
         homotopyData->fJac_f(homotopyData, homotopyData->x0, homotopyData->fJac);
         vecCopy(homotopyData->n, homotopyData->f1, homotopyData->fJac + homotopyData->n*homotopyData->n);
         vecCopy(homotopyData->n*homotopyData->m, homotopyData->fJac, homotopyData->fJacx0);
-        /* calculate scaling factor of residuals */
-        matVecMultAbsBB(homotopyData->n, homotopyData->fJac, homotopyData->ones, homotopyData->resScaling);
-        vecMakeFinite(homotopyData->n, homotopyData->resScaling);
-        debugVectorDouble(OMC_LOG_NLS_JAC, "residuum scaling:", homotopyData->resScaling, homotopyData->n);
-        scaleMatrixRows(homotopyData->n, homotopyData->m, homotopyData->fJac);
 
         pos = homotopyData->n;
         assert = (solveSystemWithTotalPivotSearch(data, homotopyData->n, homotopyData->dy0, homotopyData->fJac, homotopyData->indRow, homotopyData->indCol, &pos, &rank, homotopyData->casualTearingSet) == -1);
@@ -2340,13 +2072,13 @@ NLS_SOLVER_STATUS solveHomotopy(DATA *data, threadData_t *threadData, NONLINEAR_
       {
         debugString(OMC_LOG_NLS_V, "assert handling:\t vary initial guess by +1%.");
         for(i = 0; i < homotopyData->n; i++)
-          homotopyData->x0[i] = homotopyData->xStart[i] + homotopyData->xScaling[i]*(double)i/homotopyData->n*0.01;
+          homotopyData->x0[i] = homotopyData->xStart[i] + fmax(scaled->positiveNominal[i], fabs(homotopyData->xStart[i]))*(double)i/homotopyData->n*0.01;
       }
       if (tries == 2)
       {
         debugString(OMC_LOG_NLS_V,"assert handling:\t vary initial guess by +10%.");
         for(i = 0; i < homotopyData->n; i++)
-          homotopyData->x0[i] = homotopyData->xStart[i] + homotopyData->xScaling[i]*(double)i/homotopyData->n*0.1;
+          homotopyData->x0[i] = homotopyData->xStart[i] + fmax(scaled->positiveNominal[i], fabs(homotopyData->xStart[i]))*(double)i/homotopyData->n*0.1;
       }
     }
     if (success != NLS_SOLVED) {
@@ -2365,10 +2097,10 @@ NLS_SOLVER_STATUS solveHomotopy(DATA *data, threadData_t *threadData, NONLINEAR_
 
       /* set x vector */
       if(data->simulationInfo->discreteCall){
-        memcpy(nlsData->nlsx, homotopyData->x, homotopyData->n*(sizeof(double)));
+        memcpy(scaled->nlsx, homotopyData->x, homotopyData->n*(sizeof(double)));
       }
       else{
-        memcpy(nlsData->nlsxExtrapolation, homotopyData->x, homotopyData->n*(sizeof(double)));
+        memcpy(scaled->nlsxExtrapolation, homotopyData->x, homotopyData->n*(sizeof(double)));
       }
 
       newtonAlgorithm(homotopyData, homotopyData->x);
@@ -2383,9 +2115,9 @@ NLS_SOLVER_STATUS solveHomotopy(DATA *data, threadData_t *threadData, NONLINEAR_
         solverDataHybrid = (DATA_HYBRD*)(homotopyData->dataHybrid);
         nlsData->solverData = solverDataHybrid;
 
-        homotopyData->info = solveHybrd(data, threadData, nlsData);
+        homotopyData->info = solveHybrd(data, threadData, nlsData, scaled);
 
-        memcpy(homotopyData->x, nlsData->nlsx, homotopyData->n*(sizeof(double)));
+        memcpy(homotopyData->x, scaled->nlsx, homotopyData->n*(sizeof(double)));
         nlsData->solverData = homotopyData;
       }
     }
@@ -2423,10 +2155,6 @@ NLS_SOLVER_STATUS solveHomotopy(DATA *data, threadData_t *threadData, NONLINEAR_
           vecCopy(homotopyData->n, homotopyData->fx0, homotopyData->f1);
           vecCopy(homotopyData->n*homotopyData->m, homotopyData->fJacx0, homotopyData->fJac);
 
-          /* calculate scaling factor of residuals */
-          matVecMultAbsBB(homotopyData->n, homotopyData->fJac, homotopyData->ones, homotopyData->resScaling);
-          scaleMatrixRows(homotopyData->n, homotopyData->m, homotopyData->fJac);
-
           pos = homotopyData->n;
           solveSystemWithTotalPivotSearch(data, homotopyData->n, homotopyData->dy0, homotopyData->fJac,   homotopyData->indRow, homotopyData->indCol, &pos, &rank, homotopyData->casualTearingSet);
           debugDouble(OMC_LOG_NLS_V,"solve mixed system at time : ", homotopyData->timeValue);
@@ -2436,7 +2164,7 @@ NLS_SOLVER_STATUS solveHomotopy(DATA *data, threadData_t *threadData, NONLINEAR_
       if (success == NLS_SOLVED)
       {
         /* take the solution */
-        vecCopy(homotopyData->n, homotopyData->x, nlsData->nlsx);
+        vecCopy(homotopyData->n, homotopyData->x, scaled->nlsx);
         /* reset continous flag */
         data->simulationInfo->solveContinuous = 0;
         break;
@@ -2508,7 +2236,7 @@ NLS_SOLVER_STATUS solveHomotopy(DATA *data, threadData_t *threadData, NONLINEAR_
 
     } else if (homotopyData->initHomotopy && homotopyData->info==1) {
       /* take the solution */
-      vecCopy(homotopyData->n, homotopyData->x, nlsData->nlsx);
+      vecCopy(homotopyData->n, homotopyData->x, scaled->nlsx);
       debugVectorDouble(OMC_LOG_NLS_V,"Solution", homotopyData->x, homotopyData->n);
       success = NLS_SOLVED;
     }
@@ -2528,10 +2256,6 @@ NLS_SOLVER_STATUS solveHomotopy(DATA *data, threadData_t *threadData, NONLINEAR_
 
       homotopyData->fJac_f(homotopyData, homotopyData->x, homotopyData->fJac);
       vecCopy(homotopyData->n, homotopyData->f1, homotopyData->fJac + homotopyData->n*homotopyData->n);
-      /* calculate scaling factor of residuals */
-      matVecMultAbsBB(homotopyData->n, homotopyData->fJac, homotopyData->ones, homotopyData->resScaling);
-      debugVectorDouble(OMC_LOG_NLS_JAC, "residuum scaling:", homotopyData->resScaling, homotopyData->n);
-      scaleMatrixRows(homotopyData->n, homotopyData->m, homotopyData->fJac);
 
       pos = homotopyData->n;
       assert = (solveSystemWithTotalPivotSearch(data, homotopyData->n, homotopyData->dy0, homotopyData->fJac,   homotopyData->indRow, homotopyData->indCol, &pos, &rank, homotopyData->casualTearingSet) == -1);
@@ -2560,14 +2284,7 @@ NLS_SOLVER_STATUS solveHomotopy(DATA *data, threadData_t *threadData, NONLINEAR_
     messageClose(OMC_LOG_NLS_V);
   }
 
-  /* The residual scaling of a failed solve belongs to wherever the iteration
-   * ended up. Don't let the next call test its initial point against it. */
-  if (success != NLS_SOLVED) {
-    memset(homotopyData->resScaling, 0, homotopyData->n*sizeof(double));
-  }
-
   /* write statistics */
-  nlsData->numberOfFEval = homotopyData->numberOfFunctionEvaluations;
   nlsData->numberOfIterations = homotopyData->numberOfIterations;
 
   return success;

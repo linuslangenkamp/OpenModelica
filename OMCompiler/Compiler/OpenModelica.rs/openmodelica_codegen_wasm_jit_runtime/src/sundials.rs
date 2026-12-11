@@ -263,8 +263,8 @@ pub(crate) fn klu_solve_dense(a_ptr: u32, b_ptr: u32, n: usize) -> i32 {
     }
 }
 
-// The KINSOL half of C's `kinsolSolver.c` / `kinsol_b.c` is
+// The KINSOL half of C's `kinsolSolver.c` is
 // `openmodelica_nls::kinsol`, shared with `openmodelica_simulation_runtime`: the
 // binding exchanges plain slices, so both runtimes drive the same one.
 #[cfg(sundials)]
-pub(crate) use openmodelica_nls::kinsol::{b_solve as kinsol_b_solve, solve_selected as kinsol_solve_selected};
+pub(crate) use openmodelica_nls::kinsol::solve as kinsol_solve;

@@ -45,6 +45,8 @@ typedef struct DATA_KLU
   int *Ap;
   int *Ai;
   double *Ax;
+  unsigned int *map;               /* entry k of Ax is entry map[k] of the scaled matrix */
+  const SPARSE_PATTERN *pattern;   /* pattern of Ap, Ai and map */
   int n_col;
   int n_row;
   int nnz;
@@ -55,13 +57,14 @@ typedef struct DATA_KLU
   double* work;
 
   rtclock_t timeClock;             /* time clock */
+  unsigned long revision;
   int numberSolving;
 
 } DATA_KLU;
 
 int allocateKluData(int n_row, int n_col, int nz, void **data);
 int freeKluData(void **data);
-int solveKlu(DATA *data, threadData_t *threadData, int sysNumber, double* aux_x);
+int solveKlu(DATA *data, threadData_t *threadData, int sysNumber, double* aux_x, const SCALING_DATA *scaled);
 
 #endif
 #endif

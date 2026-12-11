@@ -30,8 +30,6 @@ pub enum Nls {
     /// C's `NLS_MIXED`: `solveHomotopy` (damped Newton, minpack fallback), dense.
     Mixed,
     Homotopy,
-    /// C's `NLS_KINSOL_B` (`kinsol_b.c`): KINSOL over an explicitly scaled system.
-    KinsolB,
 }
 
 /// `-nlsLS`, the linear solver inside the nonlinear one.
@@ -387,7 +385,6 @@ pub fn nls() -> Nls {
         3 => Nls::Newton,
         4 => Nls::Mixed,
         5 => Nls::Homotopy,
-        6 => Nls::KinsolB,
         _ => Nls::Default,
     }
 }

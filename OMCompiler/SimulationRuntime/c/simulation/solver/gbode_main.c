@@ -56,7 +56,7 @@
 #include "../arrayIndex.h"
 #include "external_input.h"
 #include "kinsolSolver.h"
-#include "kinsol_b.h"
+#include "scaling.h"
 #include "newtonIteration.h"
 #include "nonlinearSystem.h"
 #include "omc_math.h"
@@ -964,6 +964,8 @@ int gbodef_main(DATA *data, threadData_t *threadData, SOLVER_INFO *solverInfo, d
 
   if (fastStatesChange && !gbfData->isExplicit) {
     struct dataSolver *solverData = gbfData->nlsData->solverData;
+    scalingFree(gbfData->nlsData->scaled);
+    gbfData->nlsData->scaled = NULL;
     // set number of non-linear variables and corresponding nominal values (changes dynamically during simulation)
     gbfData->nlsData->size = gbData->nFastStates;
     slowStateCache_invalidate(gbfData->slowStateCache);
@@ -997,14 +999,7 @@ int gbodef_main(DATA *data, threadData_t *threadData, SOLVER_INFO *solverInfo, d
         /* Set NLS user data */
         NLS_USERDATA* nlsUserData = initNlsUserData(data, threadData, -1, gbfData->nlsData, gbfData->jacobian);
         nlsUserData->solverData = (void*) gbfData;
-        solverData->ordinaryData = (void*) nlsKinsolAllocate(gbfData->nlsData->size, nlsUserData, FALSE, !!gbfData->nlsData->sparsePattern);
-        break;
-      case GB_NLS_KINSOL_B:
-        B_nlsKinsolFree(solverData->ordinaryData);
-        /* Set NLS user data */
-        NLS_USERDATA* B_nlsUserData = initNlsUserData(data, threadData, -1, gbfData->nlsData, gbfData->jacobian);
-        B_nlsUserData->solverData = (void*) gbfData;
-        solverData->ordinaryData = (void*) B_nlsKinsolAllocate(gbfData->nlsData->size, B_nlsUserData, FALSE, !!gbfData->nlsData->sparsePattern);
+        solverData->ordinaryData = (void*) nlsKinsolAllocate(gbfData->nlsData->size, nlsUserData, FALSE, gbfData->nlsData->sparsePattern);
         break;
       case GB_NLS_INTERNAL:
         // notify internal to update the sparsity + symbolic factorization in the next iteration

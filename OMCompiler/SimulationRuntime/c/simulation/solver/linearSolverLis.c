@@ -40,6 +40,7 @@
 #include "model_help.h"
 
 #include "linearSystem.h"
+#include "scaling.h"
 #include "linearSolverLis.h"
 
 /*! \fn allocate memory for linear system solver Lis
@@ -132,62 +133,10 @@ void printLisMatrixCSR(LIS_MATRIX A, int n)
   messageClose(OMC_LOG_LS_V);
 }
 
-/*! \fn getAnalyticalJacobian
- *
- *  function calculates analytical jacobian
- *
- *  \param [ref] [data]
- *  \param [in]  [sysNumber]
- *
- *  \author wbraun
- *
- */
-void getAnalyticalJacobianLis(DATA* data, threadData_t *threadData, LINEAR_SYSTEM_DATA* systemData)
+static int wrapper_fvec_lis(double* x, double* f, RESIDUAL_USERDATA* userData, int sysNumber)
 {
-  int i,j,l,nth;
-  JACOBIAN* jacobian = systemData->jacobian;
-  JACOBIAN* parentJacobian = systemData->parentJacobian;
-  const SPARSE_PATTERN* sp = jacobian->sparsePattern;
-
-  /* evaluate constant equations of Jacobian */
-  if (jacobian->constColEqns) {
-    jacobian->constColEqns(data, threadData, jacobian, parentJacobian);
-  }
-
-  /* evaluate Jacobian */
-  for (i = 0; i < sp->maxColors; i++) {
-    /* activate seed variable for the corresponding color */
-    for (j = 0; j < jacobian->sizeCols; j++)
-      if (sp->colorCols[j]-1 == i)
-        jacobian->seedVars[j] = 1.0;
-
-    /* evaluate Jacobian column */
-    jacobian->evalColumn(data, threadData, jacobian, parentJacobian);
-
-    for (j = 0; j < jacobian->sizeCols; j++) {
-      if (sp->colorCols[j]-1 == i) {
-        for (nth = sp->leadindex[j]; nth < sp->leadindex[j+1]; nth++) {
-          l = sp->index[nth];
-          systemData->setAElement(l, j, -jacobian->resultVars[l], nth, systemData, threadData);
-        }
-        /* de-activate seed variable for the corresponding color */
-        jacobian->seedVars[j] = 0.0;
-      }
-    }
-  }
+  return scalingResidual(userData->data->simulationInfo->linearSystemData[sysNumber].scaled, x, f);
 }
-
-/*! \fn wrapper_fvec_lis for the residual function
- *
- */
-static int wrapper_fvec_lis(double* x, double* f, RESIDUAL_USERDATA* resUserData , int sysNumber)
-{
-  int iflag = 0;
-
-  resUserData->data->simulationInfo->linearSystemData[sysNumber].residualFunc(resUserData, x, f, &iflag);
-  return 0;
-}
-
 
 /*! \fn solve linear system with Lis method
  *
@@ -195,7 +144,7 @@ static int wrapper_fvec_lis(double* x, double* f, RESIDUAL_USERDATA* resUserData
  *                [sysNumber] index of the corresponding linear system
  *
  */
-int solveLis(DATA *data, threadData_t *threadData, int sysNumber, double* aux_x)
+int solveLis(DATA *data, threadData_t *threadData, int sysNumber, double* aux_x, const SCALING_DATA *scaled)
 {
   RESIDUAL_USERDATA resUserData = {.data=data, .threadData=threadData, .solverData=NULL};
   LINEAR_SYSTEM_DATA* systemData = &(data->simulationInfo->linearSystemData[sysNumber]);
@@ -218,35 +167,16 @@ int solveLis(DATA *data, threadData_t *threadData, int sysNumber, double* aux_x)
   }
 
   rt_ext_tp_tick(&(solverData->timeClock));
-
   lis_matrix_set_size(solverData->A, solverData->n_row, 0);
-  if (0 == systemData->method)
-  {
-    /* set A matrix */
-    systemData->setA(data, threadData, systemData);
-    lis_matrix_assemble(solverData->A);
-
-    /* set b vector */
-    systemData->setb(data, threadData, systemData);
-
-  } else {
-    /* calculate jacobian -> matrix A*/
-    if(systemData->jacobianIndex != -1){
-      getAnalyticalJacobianLis(data, threadData, systemData);
-    } else {
-      assertStreamPrint(threadData, 1, "jacobian function pointer is invalid" );
-    }
-    lis_matrix_assemble(solverData->A);
-
-    /* calculate vector b (rhs) */
-    memcpy(solverData->work, aux_x, sizeof(double)*solverData->n_row);
-    wrapper_fvec_lis(solverData->work, systemData->b, &resUserData, sysNumber);
-
-	/* set b vector */
-    for(i=0; i<n; i++) {
-      err = lis_vector_set_value(LIS_INS_VALUE, i, systemData->b[i], solverData->b);
-    }
-  }
+  const SPARSE_PATTERN *pattern = scaled->matrix.pattern;
+  for (int j = 0; j < n; j++)
+    for (unsigned int k = pattern->leadindex[j]; k < pattern->leadindex[j + 1]; k++)
+      lis_matrix_set_value(LIS_INS_VALUE, pattern->index[k], j, scaled->matrix.values[k], solverData->A);
+  lis_matrix_assemble(solverData->A);
+  for (int j = 0; j < n; j++)
+    lis_vector_set_value(LIS_INS_VALUE, j, scaled->rhs[j], solverData->b);
+  if (systemData->method)
+    memcpy(solverData->work, aux_x, n * sizeof(double));
   tmpJacEvalTime = rt_ext_tp_tock(&(solverData->timeClock));
   systemData->jacobianTime += tmpJacEvalTime;
   infoStreamPrint(OMC_LOG_LS_V, 0, "###  %f  time to set Matrix A and vector b.", tmpJacEvalTime);
@@ -291,7 +221,7 @@ int solveLis(DATA *data, threadData_t *threadData, int sysNumber, double* aux_x)
 
       /* update inner equations */
       wrapper_fvec_lis(aux_x, solverData->work, &resUserData, sysNumber);
-      residualNorm = _omc_gen_euclideanVectorNorm(solverData->work, solverData->n_row);
+      residualNorm = scalingLinearResidualNorm(scaled, aux_x, solverData->work);
 
       if ((isnan(residualNorm)) || (residualNorm>1e-4)){
         warningStreamPrintWithLimit(OMC_LOG_LS, 0, ++(systemData->numberOfFailures) /* Update counter */, data->simulationInfo->maxWarnDisplays,

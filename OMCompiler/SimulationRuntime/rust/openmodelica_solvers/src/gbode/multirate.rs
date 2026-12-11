@@ -123,8 +123,7 @@ pub(super) struct GbfNls {
 
 impl GbfNls {
     fn new(tol: f64, sym_jac: bool, method: NlsMethod) -> Self {
-        let kinsol =
-            matches!(method, NlsMethod::Kinsol | NlsMethod::KinsolB).then(super::nls_generic::KinsolLadder::from_flags);
+        let kinsol = (method == NlsMethod::Kinsol).then(super::nls_generic::KinsolLadder::from_flags);
         GbfNls {
             sym_jac,
             integrator_tol: tol,

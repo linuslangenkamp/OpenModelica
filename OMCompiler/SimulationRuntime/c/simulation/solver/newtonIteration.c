@@ -53,7 +53,6 @@ extern "C" {
 int solveLinearSystem(int n, int* iwork, double* fvec, double *fjac, DATA_NEWTON* solverData);
 void calculatingErrors(DATA_NEWTON* solverData, double* delta_x, double* delta_x_scaled, double* delta_f, double* error_f,
                        double* scaledError_f, int n, double* x, double* fvec);
-void scaling_residual_vector(DATA_NEWTON* solverData);
 void damping_heuristic(double* x, genericResidualFunc f,
                        double current_fvec_enorm, int n, double* fvec, double* lambda, int* k,
                        DATA_NEWTON* solverData, NLS_USERDATA* userData);
@@ -66,7 +65,7 @@ void LineSearch(double* x, genericResidualFunc f,
 void Backtracking(double* x, genericResidualFunc f, double current_fvec_enorm,
                   int n, double* fvec, DATA_NEWTON* solverData,
                   NLS_USERDATA* userdata);
-void printErrors(double delta_x, double delta_x_scaled, double delta_f, double error_f, double scaledError_f, double* eps);
+void printErrors(double delta_x, double delta_x_scaled, double delta_f, double error_f, double scaledError_f, double* eps, double* xeps);
 
 /* Extern function prototypes */
 
@@ -81,17 +80,13 @@ extern double enorm_(int *n, double *x);
  */
 DATA_NEWTON* allocateNewtonData(int size, NLS_USERDATA* userData)
 {
-  DATA_NEWTON* newtonData = (DATA_NEWTON*) malloc(sizeof(DATA_NEWTON));
+  DATA_NEWTON* newtonData = (DATA_NEWTON*) calloc(1, sizeof(DATA_NEWTON));
   assertStreamPrint(NULL, NULL != newtonData, "allocationNewtonData() failed. Out of memory.");
 
-  newtonData->resScaling = (double*) malloc(size*sizeof(double));
-  newtonData->fvecScaled = (double*) malloc(size*sizeof(double));
 
   newtonData->n = size;
   newtonData->x = (double*) malloc((size+1)*sizeof(double));
   newtonData->fvec = (double*) calloc(size,sizeof(double));
-  newtonData->xtol = 1e-6;
-  newtonData->ftol = 1e-6;
   newtonData->maxfev = size*100;
   newtonData->epsfcn = DBL_EPSILON;
   newtonData->fjac = (double*) malloc((size*(size+1))*sizeof(double));
@@ -124,8 +119,6 @@ DATA_NEWTON* allocateNewtonData(int size, NLS_USERDATA* userData)
  */
 void freeNewtonData(DATA_NEWTON* newtonData)
 {
-  free(newtonData->resScaling);
-  free(newtonData->fvecScaled);
   free(newtonData->x);
   free(newtonData->fvec);
   free(newtonData->fjac);
@@ -159,7 +152,8 @@ int _omc_newton(genericResidualFunc f, DATA_NEWTON* solverData, void* userData)
   int n = solverData->n;    /* size of equation */
   double *x = solverData->x;
   double *fvec = solverData->fvec;
-  double *eps = &(solverData->ftol);  /* tolerance for x */
+  double *eps = &(solverData->ftol);
+  double *xeps = &(solverData->xtol);
   double *fdeps = &(solverData->epsfcn);
   int * maxfev = &(solverData->maxfev);
   double *fjac = solverData->fjac;
@@ -195,9 +189,8 @@ int _omc_newton(genericResidualFunc f, DATA_NEWTON* solverData, void* userData)
 
   error_f = current_fvec_enorm = enorm_(&n, fvec);
 
-  memcpy(solverData->fvecScaled, solverData->fvec, n*sizeof(double));
 
-  while(error_f > *eps && scaledError_f > *eps  &&  delta_x > *eps  &&  delta_f > *eps  && delta_x_scaled > *eps)
+  while(error_f > *eps && scaledError_f > *eps && delta_x > *xeps && delta_f > *eps && delta_x_scaled > *xeps)
   {
     if(OMC_ACTIVE_STREAM(OMC_LOG_NLS_V))
     {
@@ -318,7 +311,7 @@ int _omc_newton(genericResidualFunc f, DATA_NEWTON* solverData, void* userData)
       for(i = 0; i < n; i++)
         infoStreamPrint(OMC_LOG_NLS_V, 0, "x[%d] = %e ", i, x[i]);
       messageClose(OMC_LOG_NLS_V);
-      printErrors(delta_x, delta_x_scaled, delta_f, error_f, scaledError_f, eps);
+      printErrors(delta_x, delta_x_scaled, delta_f, error_f, scaledError_f, eps, xeps);
     }
   }
 
@@ -341,14 +334,14 @@ int _omc_newton(genericResidualFunc f, DATA_NEWTON* solverData, void* userData)
  * @param scaledError_f
  * @param eps
  */
-void printErrors(double delta_x, double delta_x_scaled, double delta_f, double error_f, double scaledError_f, double* eps)
+void printErrors(double delta_x, double delta_x_scaled, double delta_f, double error_f, double scaledError_f, double* eps, double* xeps)
 {
   infoStreamPrint(OMC_LOG_NLS_V, 1, "errors ");
   infoStreamPrint(OMC_LOG_NLS_V, 0, "delta_x = %e \ndelta_x_scaled = %e \ndelta_f = %e \nerror_f = %e \nscaledError_f = %e", delta_x, delta_x_scaled, delta_f, error_f, scaledError_f);
 
-  if (delta_x < *eps)
+  if (delta_x < *xeps)
     infoStreamPrint(OMC_LOG_NLS_V, 0, "delta_x reached eps");
-  if (delta_x_scaled < *eps)
+  if (delta_x_scaled < *xeps)
     infoStreamPrint(OMC_LOG_NLS_V, 0, "delta_x_scaled reached eps");
   if (delta_f < *eps)
     infoStreamPrint(OMC_LOG_NLS_V, 0, "delta_f reached eps");
@@ -412,8 +405,7 @@ int solveLinearSystem(int n, int* iwork, double* fvec, double *fjac, DATA_NEWTON
  *                        scaling_factor := ||x||
  * @param delta_f         delta_f := ||f_old - f_new||
  * @param error_f         error_f := ||fvec||
- * @param scaledError_f   scaledError_f := || fvec ./ resScaling||, where
- *                        resScaling is from solverData.
+ * @param scaledError_f   Norm of the scaled residual.
  * @param n               Length of arrays x and fvec.
  * @param x               New vector x.
  * @param fvec            New vector f(x).
@@ -445,60 +437,7 @@ void calculatingErrors(DATA_NEWTON* solverData, double* delta_x, double* delta_x
 
   *error_f = enorm_(&n,fvec);
 
-  /* scaling residual vector */
-  scaling_residual_vector(solverData);
-
-  for (i=0; i<n; i++) {
-    solverData->fvecScaled[i]=fvec[i]/solverData->resScaling[i];
-  }
-  *scaledError_f = enorm_(&n,solverData->fvecScaled);
-}
-
-/**
- * @brief Compute residual scaling vector.
- *
- * scalingVector[i] = 1 / ||Jac(i,:)||
- * Warn if Jacobian row is all zeros i.e. the Jacobian is singular.
- *
- * @param solverData      Newton solver data.
- * @param scalingVector   Residual scaling vector.
- */
-void compute_scaling_vector(DATA_NEWTON* solverData, double* scalingVector) {
-  int i;
-  int jac_row_start;
-
-  for(i=0; i<solverData->n; i++)
-  {
-    jac_row_start = i*solverData->n;
-    scalingVector[i] = _omc_gen_maximumVectorNorm(&(solverData->fjac[jac_row_start]), solverData->n);
-    if(scalingVector[i] <= 0.0) {
-      warningStreamPrint(OMC_LOG_NLS_V, 0, "Jacobian matrix is singular. Scaling of residual entry is set to 1e-16.");
-      scalingVector[i] = 1e-16;
-    }
-    else if (!isfinite(scalingVector[i]))
-    {
-      warningStreamPrint(OMC_LOG_NLS_V, 0, "Jacobian entry is inf or nan. Scaling of residual entry will be set to 1.0.");
-      scalingVector[i] = 1.0;
-    }
-  }
-}
-
-/**
- * @brief Scale residual vector.
- *
- * Save result in solverData->fvecScaled.
- *
- * @param solverData  Newton solver data.
- */
-void scaling_residual_vector(DATA_NEWTON* solverData)
-{
-  int i;
-
-  compute_scaling_vector(solverData, solverData->resScaling);
-  for(i=0; i<solverData->n; i++)
-  {
-    solverData->fvecScaled[i] = solverData->fvec[i] / solverData->resScaling[i];
-  }
+  *scaledError_f = *error_f;
 }
 
 /*! \fn damping_heuristic

@@ -42,24 +42,13 @@ extern "C" {
 typedef struct DATA_HYBRD
 {
   modelica_boolean initialized;
-  double* resScaling;
-  int useXScaling;
-  double* xScalefactors;
-  double* fvecScaled;
 
   integer n;
   double* x;
-  double* xSave;
-  double* xScaled;
   double* fvec;
-  double* fvecSave;
   double xtol;
   integer maxfev;
-  int ml;
-  int mu;
-  double epsfcn;
   double* diag;
-  double* diagres;
   integer mode;
   double factor;
   integer nprint;
@@ -67,7 +56,6 @@ typedef struct DATA_HYBRD
   integer nfev;
   integer njev;
   double* fjac;         /* Jacobian matrix in row-major order */
-  double* fjacobian;
   integer ldfjac;
   double* r__;
   integer lr;
@@ -93,7 +81,7 @@ void hybrj_( void(*) (const integer*, const double*, double*, double *, const in
 
 DATA_HYBRD* allocateHybrdData(size_t size, NLS_USERDATA* userData);
 void freeHybrdData(DATA_HYBRD* hybrdData);
-NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYSTEM_DATA* nlsData);
+NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYSTEM_DATA* nlsData, const SCALING_DATA *scaled);
 
 #ifdef __cplusplus
 }

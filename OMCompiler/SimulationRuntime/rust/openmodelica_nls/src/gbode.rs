@@ -1,4 +1,4 @@
-//! gbode's `-gbnls=kinsol`, `experimental-kinsol` and `newton` systems, solved by
+//! gbode's `-gbnls=kinsol` and `newton` systems, solved by
 //! this crate's KINSOL and Newton. gbode cannot depend on this crate: see [`install`].
 
 use alloc::vec;
@@ -14,7 +14,6 @@ fn solve(req: &mut GbNlsRequest) -> bool {
     let jac0 = crate::jac_evals();
     let ok = match req.method {
         NlsMethod::Kinsol => crate::kinsol::gb_solve(req),
-        NlsMethod::KinsolB => crate::kinsol::gb_b_solve(req),
         NlsMethod::Newton => newton(req),
         NlsMethod::Internal => false,
     };

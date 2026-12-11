@@ -256,7 +256,7 @@ pub(super) struct GbNlsGeneric {
 
 impl GbNlsGeneric {
     pub(super) fn new(t: &Tableau, n_states: usize, sym_jac: bool, method: NlsMethod) -> Self {
-        let kinsol = matches!(method, NlsMethod::Kinsol | NlsMethod::KinsolB).then(KinsolLadder::from_flags);
+        let kinsol = (method == NlsMethod::Kinsol).then(KinsolLadder::from_flags);
         let size = match t.gm_type {
             super::tableau::GmType::Implicit => t.n_stages * n_states,
             _ => n_states,

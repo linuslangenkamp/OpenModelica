@@ -41,6 +41,7 @@
 #include "model_help.h"
 
 #include "linearSystem.h"
+#include "scaling.h"
 #include "linearSolverLapack.h"
 /*! \fn allocate memory for linear system solver lapack
  *
@@ -58,6 +59,8 @@ int allocateLapackData(int size, void** voiddata)
   data->x = _omc_createVector(size, NULL);
   data->b = _omc_createVector(size, NULL);
   data->A = _omc_createMatrix(size, size, NULL);
+  data->factors = malloc((size_t)size * size * sizeof(double));
+  data->rhs = malloc(size * sizeof(double));
 
   *voiddata = (void*)data;
   return 0;
@@ -71,6 +74,8 @@ int freeLapackData(void **voiddata)
   DATA_LAPACK* data = (DATA_LAPACK*) *voiddata;
 
   free(data->ipiv);
+  free(data->factors);
+  free(data->rhs);
   _omc_deallocateVectorData(data->work);
 
   _omc_destroyVector(data->x);
@@ -83,36 +88,9 @@ int freeLapackData(void **voiddata)
   return 0;
 }
 
-/*! \fn getAnalyticalJacobian
- *
- *  function calculates analytical jacobian
- *
- *  \param [ref] [data]
- *  \param [out] [jac]
- *
- *  \author wbraun
- *
- */
-void getAnalyticalJacobianLapack(DATA* data, threadData_t *threadData, LINEAR_SYSTEM_DATA* systemData, double* jac)
+static int wrapper_fvec_lapack(_omc_vector* x, _omc_vector* f, int* flag, RESIDUAL_USERDATA* userData, int sysNumber)
 {
-  int k;
-  JACOBIAN* jacobian = systemData->jacobian;
-  JACOBIAN* parentJacobian = systemData->parentJacobian;
-
-  /* call generic dense Jacobian */
-  evalJacobian(data, threadData, jacobian, parentJacobian, jac, TRUE);
-
-  for (k = 0; k < (jacobian->sizeRows) * (jacobian->sizeCols); k++)
-    jac[k] = -jac[k];
-}
-
-/*! \fn wrapper_fvec_lapack for the residual function
- *
- */
-static int wrapper_fvec_lapack(_omc_vector* x, _omc_vector* f, int* iflag, RESIDUAL_USERDATA* resUserData, int sysNumber)
-{
-  resUserData->data->simulationInfo->linearSystemData[sysNumber].residualFunc(resUserData, x->data, f->data, iflag);
-  return 0;
+  return scalingResidual(userData->data->simulationInfo->linearSystemData[sysNumber].scaled, x->data, f->data);
 }
 
 /*! \fn solve linear system with lapack method
@@ -122,7 +100,7 @@ static int wrapper_fvec_lapack(_omc_vector* x, _omc_vector* f, int* iflag, RESID
  *
  *  \author wbraun
  */
-int solveLapack(DATA *data, threadData_t *threadData, int sysNumber, double* aux_x)
+int solveLapack(DATA *data, threadData_t *threadData, int sysNumber, double* aux_x, const SCALING_DATA *scaled)
 {
   RESIDUAL_USERDATA resUserData = {.data=data, .threadData=threadData, .solverData=NULL};
   int i, iflag = 1;
@@ -137,7 +115,7 @@ int solveLapack(DATA *data, threadData_t *threadData, int sysNumber, double* aux
   int indexes[2] = {1,eqSystemNumber};
   _omc_scalar residualNorm = 0;
   double tmpJacEvalTime;
-  int reuseMatrixJac = (data->simulationInfo->currentContext == CONTEXT_SYM_JACOBIAN && data->simulationInfo->currentJacobianEval > 0);
+  int reuseMatrixJac = (data->simulationInfo->currentContext == CONTEXT_SYM_JACOBIAN && data->simulationInfo->currentJacobianEval > 0 && solverData->revision == scaled->revision);
 
   infoStreamPrintWithEquationIndexes(OMC_LOG_LS, omc_dummyFileInfo, 0, indexes,
     "Start solving Linear System %d (size %d) at time %g with Lapack Solver",
@@ -145,35 +123,17 @@ int solveLapack(DATA *data, threadData_t *threadData, int sysNumber, double* aux
 
   /* set data */
   _omc_setVectorData(solverData->x, aux_x);
-  _omc_setVectorData(solverData->b, systemData->b);
-  _omc_setMatrixData(solverData->A, systemData->A);
+  _omc_setVectorData(solverData->b, solverData->rhs);
+  _omc_setMatrixData(solverData->A, solverData->factors);
 
   rt_ext_tp_tick(&(solverData->timeClock));
-  if (0 == systemData->method) {
-
-    if (!reuseMatrixJac) {
-      /* reset matrix A */
-      memset(systemData->A, 0, (systemData->size)*(systemData->size)*sizeof(double));
-      /* update matrix A */
-      systemData->setA(data, threadData, systemData);
-    }
-
-    /* update vector b (rhs) */
-    systemData->setb(data, threadData, systemData);
-  } else {
-    if (!reuseMatrixJac) {
-      /* calculate jacobian -> matrix A*/
-      if(systemData->jacobianIndex != -1) {
-        getAnalyticalJacobianLapack(data, threadData, systemData, solverData->A->data);
-      } else {
-        assertStreamPrint(threadData, 1, "jacobian function pointer is invalid" );
-      }
-    }
-    /* calculate vector b (rhs) */
-    _omc_copyVector(solverData->work, solverData->x);
-
-    wrapper_fvec_lapack(solverData->work, solverData->b, &iflag, &resUserData, sysNumber);
+  if (!reuseMatrixJac)
+  {
+    memcpy(solverData->factors, scaled->matrix.values, (size_t)scaled->size * scaled->size * sizeof(double));
   }
+  memcpy(solverData->rhs, scaled->rhs, scaled->size * sizeof(double));
+  if (systemData->method)
+    _omc_copyVector(solverData->work, solverData->x);
   tmpJacEvalTime = rt_ext_tp_tock(&(solverData->timeClock));
   systemData->jacobianTime += tmpJacEvalTime;
   infoStreamPrint(OMC_LOG_LS_V, 0, "###  %f  time to set Matrix A and vector b.", tmpJacEvalTime);
@@ -217,6 +177,7 @@ int solveLapack(DATA *data, threadData_t *threadData, int sysNumber, double* aux
 
 
   infoStreamPrint(OMC_LOG_LS_V, 0, "Solve System: %f", rt_ext_tp_tock(&(solverData->timeClock)));
+  solverData->revision = solverData->info == 0 ? scaled->revision : 0;
 
   if(solverData->info < 0)
   {
@@ -247,7 +208,7 @@ int solveLapack(DATA *data, threadData_t *threadData, int sysNumber, double* aux
 
       /* update inner equations */
       wrapper_fvec_lapack(solverData->x, solverData->work, &iflag, &resUserData, sysNumber);
-      residualNorm = _omc_euclideanVectorNorm(solverData->work);
+      residualNorm = scalingLinearResidualNorm(scaled, solverData->x->data, solverData->work->data);
 
       if ((isnan(residualNorm)) || (residualNorm>1e-4)){
         warningStreamPrintWithLimit(OMC_LOG_LS, 0, ++(systemData->numberOfFailures) /* Update counter */, data->simulationInfo->maxWarnDisplays,

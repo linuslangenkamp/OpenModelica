@@ -37,7 +37,7 @@
 extern "C" {
 #endif
 
-NLS_SOLVER_STATUS solveNewton(DATA *data, threadData_t *threadData, NONLINEAR_SYSTEM_DATA* systemData);
+NLS_SOLVER_STATUS solveNewton(DATA *data, threadData_t *threadData, NONLINEAR_SYSTEM_DATA* systemData, const SCALING_DATA *scaled);
 
 #ifdef __cplusplus
 }

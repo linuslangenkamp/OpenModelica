@@ -41,6 +41,7 @@
 #include "model_help.h"
 
 #include "linearSystem.h"
+#include "scaling.h"
 #include "linearSolverTotalPivot.h"
 
 void debugMatrixDoubleLS(int logName, char* matrixName, double* matrix, int n, int m)
@@ -116,13 +117,6 @@ void debugStringLS(int logName, char* message)
 void debugIntLS(int logName, char* message, int value)
 {
   infoStreamPrint(logName, 1, "%s %d", message, value);
-}
-
-void vecMultScalingLS(int n, double *a, double *b, double *c)
-{
-  int i;
-  for (i=0;i<n;i++)
-    c[i] = a[i]*fabs(b[i]);
 }
 
 void vecAddScalLS(int n, double *a, double *b, double s, double *c)
@@ -327,37 +321,9 @@ int freeTotalPivotData(void** voiddata)
   return 0;
 }
 
-/*! \fn getAnalyticalJacobian
- *
- *  function calculates analytical jacobian
- *
- *  \param [ref] [data]
- *  \param [out] [jac]
- *
- *  \author wbraun
- *
- */
-void getAnalyticalJacobianTotalPivot(DATA* data, threadData_t *threadData, LINEAR_SYSTEM_DATA* systemData, modelica_real* jac)
+static int wrapper_fvec_totalpivot(double* x, double* f, RESIDUAL_USERDATA* userData, int sysNumber)
 {
-  JACOBIAN* jacobian = systemData->jacobian;
-  JACOBIAN* parentJacobian = systemData->parentJacobian;
-
-  /* call generic dense Jacobian */
-  evalJacobian(data, threadData, jacobian, parentJacobian, jac, TRUE);
-}
-
-/*! \fn wrapper_fvec_hybrd for the residual Function
- *      calls for the subroutine fcn(n, x, fvec, iflag, data)
- *
- *
- */
-static int wrapper_fvec_totalpivot(double* x, double* f, RESIDUAL_USERDATA* resUserData, int sysNumber)
-{
-  int currentSys = sysNumber;
-  int iflag = 0;
-
-  resUserData->data->simulationInfo->linearSystemData[currentSys].residualFunc(resUserData, x, f, &iflag);
-  return 0;
+  return scalingResidual(userData->data->simulationInfo->linearSystemData[sysNumber].scaled, x, f);
 }
 
 /**
@@ -371,7 +337,7 @@ static int wrapper_fvec_totalpivot(double* x, double* f, RESIDUAL_USERDATA* resU
  * @param aux_x       Work array with old values of x. Will be overwritten with solution.
  * @return int        Return 1 on success and 0 on failure.
  */
-int solveTotalPivot(DATA *data, threadData_t *threadData, int sysNumber, double* aux_x)
+int solveTotalPivot(DATA *data, threadData_t *threadData, int sysNumber, double* aux_x, const SCALING_DATA *scaled)
 {
   RESIDUAL_USERDATA resUserData = {.data=data, .threadData=threadData, .solverData=NULL};
   int i, j;
@@ -396,33 +362,12 @@ int solveTotalPivot(DATA *data, threadData_t *threadData, int sysNumber, double*
     "Start solving Linear System %d (size %d) at time %g with Total Pivot Solver",
     eqSystemNumber, (int) systemData->size, data->localData[0]->timeValue);
 
-  debugVectorDoubleLS(OMC_LOG_LS_V,"SCALING",systemData->positiveNominal,n);
+  debugVectorDoubleLS(OMC_LOG_LS_V,"SCALING",scaled->positiveNominal,n);
   debugVectorDoubleLS(OMC_LOG_LS_V,"Old VALUES",aux_x,n);
 
   rt_ext_tp_tick(&(solverData->timeClock));
-  if (0 == systemData->method) {
-
-    /* reset matrix A */
-    vecConstLS(n*n, 0.0, systemData->A);
-    /* update matrix A -> first n columns of matrix Ab*/
-    systemData->setA(data, threadData, systemData);
-    vecCopyLS(n*n, systemData->A, solverData->Ab);
-
-    /* update vector b (rhs) -> -b is last column of matrix Ab*/
-    rt_ext_tp_tick(&(solverData->timeClock));
-    systemData->setb(data, threadData, systemData);
-    vecScalarMultLS(n, systemData->b, -1.0, solverData->Ab + n*n);
-  } else {
-
-    /* calculate jacobian -> first n columns of matrix Ab*/
-    if(systemData->jacobianIndex != -1){
-      getAnalyticalJacobianTotalPivot(data, threadData, systemData, solverData->Ab);
-    } else {
-      assertStreamPrint(threadData, 1, "jacobian function pointer is invalid" );
-    }
-    /* calculate vector b (rhs) -> -b is last column of matrix Ab */
-    wrapper_fvec_totalpivot(aux_x, solverData->Ab + n*n, &resUserData, sysNumber);
-  }
+  memcpy(solverData->Ab, scaled->matrix.values, (size_t)n * n * sizeof(double));
+  vecScalarMultLS(n, scaled->rhs, -1.0, solverData->Ab + n*n);
   tmpJacEvalTime = rt_ext_tp_tock(&(solverData->timeClock));
   systemData->jacobianTime += tmpJacEvalTime;
   infoStreamPrint(OMC_LOG_LS_V, 0, "###  %f  time to set Matrix A and vector b.", tmpJacEvalTime);

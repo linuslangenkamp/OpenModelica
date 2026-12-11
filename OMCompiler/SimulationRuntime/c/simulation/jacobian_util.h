@@ -37,6 +37,25 @@
 extern "C" {
 #endif
 
+typedef struct SYSTEM_MATRIX
+{
+  SOLVER_MATRIX_FORMAT format;
+  int rows;
+  int columns;
+  int leadingDimension;
+  double *values;
+  const SPARSE_PATTERN *pattern;
+} SYSTEM_MATRIX;
+
+typedef int (*jacobianResidual)(const void *context, const double *x, double *f);
+
+/* The last residual call is at a perturbed point, not at x. */
+int evalNumericalJacobian(jacobianResidual residual, const void *context,
+                         const double *x, const double *f,
+                         const double *lower, const double *upper,
+                         SYSTEM_MATRIX *jacobian,
+                         double *xWork, double *fWork, double *steps);
+
 void initJacobian(JACOBIAN* jacobian, unsigned int sizeCols, unsigned int sizeRows, unsigned int sizeTmpVars, EVAL_DAG* dag, jacobianColumn_func_ptr evalColumn, jacobianColumn_func_ptr constantEqns, SPARSE_PATTERN* sparsePattern, modelica_boolean isAdjoint);
 JACOBIAN* copyJacobian(JACOBIAN* source);
 void freeJacobian(JACOBIAN* jac);

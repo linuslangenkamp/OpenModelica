@@ -621,8 +621,6 @@ fn kinsol_sparse_solve(
     colors: &[u32],
     max: &[f64],
     min: &[f64],
-    old_values: &[f64],
-    load_guess: &mut dyn FnMut(&mut [f64]),
     eval: &mut dyn FnMut(&[f64], &mut [f64]),
 ) -> bool {
     #[cfg(sundials)]
@@ -643,25 +641,22 @@ fn kinsol_sparse_solve(
             max,
             min,
         };
-        return crate::sundials::kinsol_solve_selected(
+        return crate::sundials::kinsol_solve(
             handle,
             n,
             &pat,
             positive_nominal,
             guess,
-            old_values,
             x,
             eq_index,
             time,
             has_jacobian,
-            load_guess,
             eval,
             &mut assemble,
         );
     }
     // only the KINSOL path names the system it dumps
-    let _ = (eq_index, time, old_values, min);
-    let _ = load_guess; // only the KINSOL-B rung re-reads the model's own values
+    let _ = (eq_index, time, min);
     newton_sparse_solve(
         n,
         x,
@@ -678,60 +673,6 @@ fn kinsol_sparse_solve(
         max,
         eval,
     )
-}
-
-/// C's `-nls=experimental-kinsol` on a system with no sparsity pattern: the dense
-/// linear solver, and the analytic Jacobian only where the model emits one.
-#[allow(clippy::too_many_arguments)]
-fn kinsol_b_dense_solve(
-    n: usize,
-    x: &mut [f64],
-    positive_nominal: &[f64],
-    old_values: &[f64],
-    has_jac: bool,
-    handle: u32,
-    eq_index: u32,
-    time: f64,
-    load_guess: &mut dyn FnMut(&mut [f64]),
-    eval: &mut dyn FnMut(&[f64], &mut [f64]),
-    jaceval: &mut dyn FnMut(&[f64], &mut [f64]),
-) -> bool {
-    #[cfg(sundials)]
-    {
-        let start = x.to_vec();
-        return crate::sundials::kinsol_b_solve(
-            handle,
-            n,
-            0,
-            None,
-            positive_nominal,
-            &start,
-            old_values,
-            x,
-            eq_index,
-            time,
-            load_guess,
-            eval,
-            has_jac.then_some(jaceval),
-        );
-    }
-    #[cfg(not(sundials))]
-    {
-        let _ = (
-            n,
-            x,
-            positive_nominal,
-            old_values,
-            has_jac,
-            handle,
-            eq_index,
-            time,
-            load_guess,
-            eval,
-            jaceval,
-        );
-        false
-    }
 }
 
 /// A scaled Newton iteration with a line search over the same CSC Jacobian, using
@@ -1030,19 +971,9 @@ impl NlsBackend for WasmBackend<'_> {
         true
     }
 
-    /// `-nls=kinsol_b` on a dense system, which without SUNDIALS has no stand-in and
-    /// fails the attempt. Answering `true` regardless is what this runtime did
-    /// before the flag existed; saying `cfg!(sundials)` would send such a run down
-    /// the dense ladder instead, which is a behaviour change for a flag no test
-    /// combines with a build that has no archives.
-    fn has_kinsol(&self) -> bool {
-        true
-    }
-
     fn solve_sparse(
         &mut self,
         req: NlsRequest,
-        load_guess: &mut dyn FnMut(&mut [f64]),
         eval: &mut dyn FnMut(&[f64], &mut [f64]),
         jac: &mut dyn FnMut(&[f64], &mut [f64]),
     ) -> bool {
@@ -1063,31 +994,7 @@ impl NlsBackend for WasmBackend<'_> {
             req.colors,
             req.max,
             req.min,
-            req.old_values,
-            load_guess,
             eval,
-        )
-    }
-
-    fn solve_kinsol_dense(
-        &mut self,
-        req: NlsRequest,
-        load_guess: &mut dyn FnMut(&mut [f64]),
-        eval: &mut dyn FnMut(&[f64], &mut [f64]),
-        jac: &mut dyn FnMut(&[f64], &mut [f64]),
-    ) -> bool {
-        kinsol_b_dense_solve(
-            req.n,
-            req.x,
-            req.positive_nominal,
-            req.old_values,
-            req.has_jacobian,
-            self.handle,
-            req.eq_index,
-            req.time,
-            load_guess,
-            eval,
-            jac,
         )
     }
 }

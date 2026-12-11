@@ -13412,7 +13412,7 @@ const DAE_KINSOL_HANDLE: u32 = u32::MAX - 1;
 /// coloured sparsity pattern (a `der(x)` column takes its state's, since DAE-mode
 /// differentiation folds `der(x)` into `x`) and the nominal values of `z`. KINSOL
 /// with KLU solves it, as it solves the model's sparse systems
-/// ([`openmodelica_nls::kinsol::solve_selected`]), from the values the slots hold
+/// ([`openmodelica_nls::kinsol::solve`]), from the values the slots hold
 /// (the previous point, or the initial system's). Without SUNDIALS, a dense damped
 /// Newton iteration does.
 pub fn dae_solve_explicit(e: &mut dyn SimEngine, sim_data: u32, layout: &SimLayout, dae: &DaeInfo) -> Result<()> {
@@ -13504,20 +13504,17 @@ pub fn dae_solve_explicit(e: &mut dyn SimEngine, sim_data: u32, layout: &SimLayo
                 r.iter_mut().for_each(|v| *v = f64::NAN);
             }
         };
-        let mut load_guess = |g: &mut [f64]| g.copy_from_slice(&start);
         let mut assemble = |_: &[f64], _: &mut [f64]| {};
-        kinsol::solve_selected(
+        kinsol::solve(
             DAE_KINSOL_HANDLE,
             n,
             &pat,
             &nominal,
             &start,
-            &start,
             &mut x,
             u32::MAX,
             time,
             false,
-            &mut load_guess,
             &mut eval,
             &mut assemble,
         )

@@ -70,6 +70,7 @@ set(SOURCE_FMU_SIMRT_C_FILES_LIST "math-support/pivot.c"
                                   # the library. jacobian_colpack.h stays, jacobian_util.c
                                   # includes it unconditionally.
                                   "simulation/jacobian_util.c"
+                                  "simulation/solver/scaling.c"
                                   "simulation/omc_simulation_util.c"
                                   "simulation/options.c"
                                   "simulation/simulation_info_json.c"
@@ -144,7 +145,7 @@ set(SOURCE_FMU_COMMON_HEADERS "omc_dll.h"
                               "simulation/solver/ida_solver.h"
                               "simulation/solver/jacobian_analysis.h"
                               "simulation/solver/kinsolSolver.h"
-                              "simulation/solver/kinsol_b.h"
+                              "simulation/solver/scaling.h"
                               "simulation/solver/linearSolverKlu.h"
                               "simulation/solver/linearSolverLapack.h"
                               "simulation/solver/linearSolverLis.h"
@@ -252,7 +253,6 @@ list(JOIN SOURCE_FMU_DGESV_FILES_LIST_QUOTED ",\n                               
 
 set(SOURCE_FMU_NLS_FILES_LIST simulation/solver/jacobian_analysis.c
                               simulation/solver/kinsolSolver.c
-                              simulation/solver/kinsol_b.c
                               simulation/solver/newtonIteration.c
                               simulation/solver/newton_diagnostics.c
                               simulation/solver/nonlinearSolverHybrd.c

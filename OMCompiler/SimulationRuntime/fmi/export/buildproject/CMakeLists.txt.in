@@ -637,6 +637,7 @@ endif()
 
 # Add include directories
 target_include_directories(${FMU_NAME_HASH} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(${FMU_NAME_HASH} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external_solvers)
 target_include_directories(${FMU_NAME_HASH} PRIVATE ${FMI_INTERFACE_HEADER_FILES_DIRECTORY}@FMU_ADDITIONAL_INCLUDES@)
 
 # Set compiler definitions

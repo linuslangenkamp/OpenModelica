@@ -53,7 +53,6 @@ fn abi_matches_the_c_headers() {
              #define LSS_LIS LSS_LIS_NOT_AVAILABLE\n\
              #define NLS_HYBRID NLS_HYBRID_DOESNT_EXIST\n\
              #define NLS_KINSOL NLS_KINSOL_DOESNT_EXIST\n\
-             #define NLS_KINSOL_B NLS_KINSOL_B_DOESNT_EXIST\n\
              #define NLS_NEWTON NLS_NEWTON_DOESNT_EXIST\n\
              #define NLS_MIXED NLS_MIXED_DOESNT_EXIST\n",
         );

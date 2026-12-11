@@ -40,7 +40,7 @@
 #include "nonlinearSystem.h"
 #include "nonlinearValuesList.h"
 #include "kinsolSolver.h"
-#include "kinsol_b.h"
+#include "scaling.h"
 #include "nonlinearSolverHybrd.h"
 #include "nonlinearSolverNewton.h"
 #include "newtonIteration.h"
@@ -347,6 +347,9 @@ NLS_USERDATA* initNlsUserData(DATA* data, threadData_t* threadData, int sysNumbe
   userData->nlsData = nlsData;
   userData->analyticJacobian = analyticJacobian;
   userData->solverData = NULL;
+  userData->toleranceFactor = 1.0;
+  userData->reuseScaling = FALSE;
+  nlsData->userData = userData;
 
   return userData;
 }
@@ -505,7 +508,7 @@ void initializeNonlinearSystemData(DATA *data, threadData_t *threadData, NONLINE
   nonlinsys->nlsMethod = data->simulationInfo->nlsMethod;
   nonlinsys->nlsLinearSolver = data->simulationInfo->nlsLinearSolver;
   if (nonlinsys->matrixFormat == OMC_MATRIX_SPARSE && nonlinsys->sparsePattern
-      && !(data->simulationInfo->nlsMethod == NLS_KINSOL || data->simulationInfo->nlsMethod == NLS_KINSOL_B))
+      && data->simulationInfo->nlsMethod != NLS_KINSOL)
   {
     nonlinsys->nlsMethod = NLS_KINSOL;
     nonlinsys->nlsLinearSolver = NLS_LS_KLU;
@@ -515,7 +518,7 @@ void initializeNonlinearSystemData(DATA *data, threadData_t *threadData, NONLINE
   NLS_USERDATA* nlsUserData = initNlsUserData(data, threadData, sysNum, nonlinsys, jacobian);
 
   /* the trivial sparsity pattern is not always generated */
-  if (nonlinsys->size == 1 && !nonlinsys->sparsePattern && (nonlinsys->nlsMethod == NLS_KINSOL || nonlinsys->nlsMethod == NLS_KINSOL_B)) {
+  if (nonlinsys->size == 1 && !nonlinsys->sparsePattern && nonlinsys->nlsMethod == NLS_KINSOL) {
     nonlinsys->sparsePattern = allocSparsePattern(1, 1, 1);
     nonlinsys->sparsePattern->leadindex[0] = 0;
     nonlinsys->sparsePattern->leadindex[1] = 1;
@@ -542,17 +545,7 @@ void initializeNonlinearSystemData(DATA *data, threadData_t *threadData, NONLINE
     if (adaptiveHomotopy(data, nonlinsys)) {
       solverData->initHomotopyData = (void*) allocateHomotopyData(size-1, nlsUserData);
     } else {
-      nonlinsys->solverData = (void*) nlsKinsolAllocate(size, nlsUserData, TRUE, !!nonlinsys->sparsePattern);
-      solverData->ordinaryData = nonlinsys->solverData;
-    }
-    nonlinsys->solverData = (void*) solverData;
-    break;
-  case NLS_KINSOL_B:
-    solverData = (struct dataSolver*) malloc(sizeof(struct dataSolver));
-    if (adaptiveHomotopy(data, nonlinsys)) {
-      solverData->initHomotopyData = (void*) allocateHomotopyData(size-1, nlsUserData);
-    } else {
-      nonlinsys->solverData = (void*) B_nlsKinsolAllocate(size, nlsUserData, TRUE, !!nonlinsys->sparsePattern);
+      nonlinsys->solverData = (void*) nlsKinsolAllocate(size, nlsUserData, TRUE, nonlinsys->sparsePattern);
       solverData->ordinaryData = nonlinsys->solverData;
     }
     nonlinsys->solverData = (void*) solverData;
@@ -617,7 +610,7 @@ int initializeNonlinearSystems(DATA *data, threadData_t *threadData)
   if (data->simulationInfo->nlsLinearSolver == NLS_LS_DEFAULT) {
     /* kinsol works best with KLU,
        they are both sparse so it makes sense to use them together */
-    if (data->simulationInfo->nlsMethod == NLS_KINSOL || data->simulationInfo->nlsMethod == NLS_KINSOL_B) {
+    if (data->simulationInfo->nlsMethod == NLS_KINSOL) {
       data->simulationInfo->nlsLinearSolver = NLS_LS_KLU;
     } else {
       data->simulationInfo->nlsLinearSolver = NLS_LS_LAPACK;
@@ -675,6 +668,8 @@ void freeNonlinearSyst(DATA* data, threadData_t* threadData, NONLINEAR_SYSTEM_DA
   struct csvStats* stats;
   NLS_USERDATA* userData;
 
+  scalingFree(nonlinsys->scaled);
+  nonlinsys->scaled = NULL;
   free(nonlinsys->nlsx);
   free(nonlinsys->nlsxExtrapolation);
   free(nonlinsys->nlsxOld);
@@ -721,14 +716,6 @@ void freeNonlinearSyst(DATA* data, threadData_t* threadData, NONLINEAR_SYSTEM_DA
       freeHomotopyData(((struct dataSolver*) nonlinsys->solverData)->initHomotopyData);
     } else {
       nlsKinsolFree(((struct dataSolver*) nonlinsys->solverData)->ordinaryData);
-    }
-    free(nonlinsys->solverData);
-    break;
-  case NLS_KINSOL_B:
-    if (adaptiveHomotopy(data, nonlinsys)) {
-      freeHomotopyData(((struct dataSolver*) nonlinsys->solverData)->initHomotopyData);
-    } else {
-      B_nlsKinsolFree(((struct dataSolver*) nonlinsys->solverData)->ordinaryData);
     }
     free(nonlinsys->solverData);
     break;
@@ -1013,6 +1000,14 @@ int updateInnerEquation(RESIDUAL_USERDATA* resUserData, int sysNumber, int discr
   return success;
 }
 
+static NLS_SOLVER_STATUS validateNlsResult(const SCALING_DATA *scaled, NLS_SOLVER_STATUS status)
+{
+  if (status == NLS_FAILED || scalingFinalize(scaled, scaled->nlsx, SCALING_ACCEPT))
+    return status;
+  infoStreamPrint(OMC_LOG_NLS_V, 0, "Nonlinear solution rejected: its scaled residual is not below 1e-4.");
+  return NLS_FAILED;
+}
+
 /**
  * @brief Solve given non-linear system.
  *
@@ -1023,7 +1018,7 @@ int updateInnerEquation(RESIDUAL_USERDATA* resUserData, int sysNumber, int discr
  *                            NLS_SOLVED_LESS_ACCURACY if a less accurate solution was found and
  *                            NLS_FAILED otherwise.
  */
-NLS_SOLVER_STATUS solveNLS(DATA *data, threadData_t *threadData, NONLINEAR_SYSTEM_DATA* nonlinsys)
+static NLS_SOLVER_STATUS solveNlsAttempt(DATA *data, threadData_t *threadData, NONLINEAR_SYSTEM_DATA* nonlinsys, modelica_boolean *strictSolved)
 {
   NLS_SOLVER_STATUS solver_status = NLS_FAILED;
   int casualTearingSet = nonlinsys->strictTearingFunctionCall != NULL;
@@ -1038,7 +1033,7 @@ NLS_SOLVER_STATUS solveNLS(DATA *data, threadData_t *threadData, NONLINEAR_SYSTE
     nonlinsys->solverData = solverData->ordinaryData;
     /* try */
       OMC_TRY_INTERNAL(simulationJumpBuffer)
-    solver_status = solveHybrd(data, threadData, nonlinsys);
+    solver_status = solveHybrd(data, threadData, nonlinsys, nonlinsys->scaled);
     /*catch */
       if (OMC_ERROR_RAISED()) { OMC_ERROR_CLEAR(); solver_status = NLS_FAILED; }
       OMC_CATCH_INTERNAL(simulationJumpBuffer)
@@ -1049,18 +1044,7 @@ NLS_SOLVER_STATUS solveNLS(DATA *data, threadData_t *threadData, NONLINEAR_SYSTE
     nonlinsys->solverData = solverData->ordinaryData;
     /* try */
       OMC_TRY_INTERNAL(simulationJumpBuffer)
-    solver_status = nlsKinsolSolve(data, threadData, nonlinsys);
-    /*catch */
-      if (OMC_ERROR_RAISED()) { OMC_ERROR_CLEAR(); solver_status = NLS_FAILED; }
-      OMC_CATCH_INTERNAL(simulationJumpBuffer)
-    nonlinsys->solverData = solverData;
-    break;
-  case NLS_KINSOL_B:
-    solverData = nonlinsys->solverData;
-    nonlinsys->solverData = solverData->ordinaryData;
-    /* try */
-      OMC_TRY_INTERNAL(simulationJumpBuffer)
-    solver_status = B_nlsKinsolSolve(data, threadData, nonlinsys);
+    solver_status = nlsKinsolSolve(data, threadData, nonlinsys, nonlinsys->scaled);
     /*catch */
       if (OMC_ERROR_RAISED()) { OMC_ERROR_CLEAR(); solver_status = NLS_FAILED; }
       OMC_CATCH_INTERNAL(simulationJumpBuffer)
@@ -1071,23 +1055,25 @@ NLS_SOLVER_STATUS solveNLS(DATA *data, threadData_t *threadData, NONLINEAR_SYSTE
     nonlinsys->solverData = solverData->ordinaryData;
     /* try */
       OMC_TRY_INTERNAL(simulationJumpBuffer)
-    solver_status = solveNewton(data, threadData, nonlinsys);
+    solver_status = solveNewton(data, threadData, nonlinsys, nonlinsys->scaled);
     /*catch */
       if (OMC_ERROR_RAISED()) { OMC_ERROR_CLEAR(); solver_status = NLS_FAILED; }
       OMC_CATCH_INTERNAL(simulationJumpBuffer)
+    solver_status = validateNlsResult(nonlinsys->scaled, solver_status);
     /* check if solution process was successful, if not use alternative tearing set if available (dynamic tearing)*/
     if (solver_status != NLS_SOLVED && casualTearingSet){
       debugString(OMC_LOG_DT, "Solving the casual tearing set failed! Now the strict tearing set is used.");
       if(nonlinsys->strictTearingFunctionCall(data, threadData)) {
         solver_status = NLS_SOLVED;
+        *strictSolved = TRUE;
       } else {
         solver_status = NLS_FAILED;
       }
     }
     nonlinsys->solverData = solverData;
-    break;
+    return solver_status;
   case NLS_HOMOTOPY:
-    solver_status = solveHomotopy(data, threadData, nonlinsys);
+    solver_status = solveHomotopy(data, threadData, nonlinsys, nonlinsys->scaled);
     break;
   case NLS_MIXED:
     mixedSolverData = nonlinsys->solverData;
@@ -1095,13 +1081,15 @@ NLS_SOLVER_STATUS solveNLS(DATA *data, threadData_t *threadData, NONLINEAR_SYSTE
 
     /* try */
       OMC_TRY_INTERNAL(simulationJumpBuffer)
-    solver_status = solveHomotopy(data, threadData, nonlinsys);
+    solver_status = solveHomotopy(data, threadData, nonlinsys, nonlinsys->scaled);
+    solver_status = validateNlsResult(nonlinsys->scaled, solver_status);
 
     /* check if solution process was successful, if not use alternative tearing set if available (dynamic tearing)*/
     if (solver_status != NLS_SOLVED && casualTearingSet){
       debugString(OMC_LOG_DT, "Solving the casual tearing set failed! Now the strict tearing set is used.");
       if(nonlinsys->strictTearingFunctionCall(data, threadData)) {
         solver_status = NLS_SOLVED;
+        *strictSolved = TRUE;
       } else {
         solver_status = NLS_FAILED;
       }
@@ -1109,24 +1097,20 @@ NLS_SOLVER_STATUS solveNLS(DATA *data, threadData_t *threadData, NONLINEAR_SYSTE
 
     if (solver_status != NLS_SOLVED ) {
       nonlinsys->solverData = mixedSolverData->hybridData;
-      solver_status = solveHybrd(data, threadData, nonlinsys);
-    }
-
-    /* update iteration variables of nonlinsys->nlsx */
-    if (solver_status == NLS_SOLVED){
-      nonlinsys->getIterationVars(data, nonlinsys->nlsx);
+      solver_status = solveHybrd(data, threadData, nonlinsys, nonlinsys->scaled);
+      solver_status = validateNlsResult(nonlinsys->scaled, solver_status);
     }
 
     /*catch */
       if (OMC_ERROR_RAISED()) { OMC_ERROR_CLEAR(); solver_status = NLS_FAILED; }
       OMC_CATCH_INTERNAL(simulationJumpBuffer)
     nonlinsys->solverData = mixedSolverData;
-    break;
+    return solver_status;
   default:
     throwStreamPrint(threadData, "unrecognized nonlinear solver");
   }
 
-  return solver_status;
+  return validateNlsResult(nonlinsys->scaled, solver_status);
 }
 
 /**
@@ -1137,7 +1121,7 @@ NLS_SOLVER_STATUS solveNLS(DATA *data, threadData_t *threadData, NONLINEAR_SYSTE
  * @param nonlinsys           Pointer to non-linear system data.
  * @return NLS_SOLVER_STATUS  Return solver status of homotopy solver.
  */
-NLS_SOLVER_STATUS solveWithInitHomotopy(DATA *data, threadData_t *threadData, NONLINEAR_SYSTEM_DATA* nonlinsys)
+static NLS_SOLVER_STATUS solveInitialHomotopyAttempt(DATA *data, threadData_t *threadData, NONLINEAR_SYSTEM_DATA* nonlinsys)
 {
   NLS_SOLVER_STATUS success = NLS_FAILED;
   struct dataSolver *solverData;
@@ -1148,27 +1132,75 @@ NLS_SOLVER_STATUS solveWithInitHomotopy(DATA *data, threadData_t *threadData, NO
   {
   case NLS_HYBRID:
   case NLS_KINSOL:
-  case NLS_KINSOL_B:
   case NLS_NEWTON:
     solverData = nonlinsys->solverData;
     nonlinsys->solverData = solverData->initHomotopyData;
-    success = solveHomotopy(data, threadData, nonlinsys);
+    success = solveHomotopy(data, threadData, nonlinsys, nonlinsys->scaled);
     nonlinsys->solverData = solverData;
     break;
   case NLS_HOMOTOPY:
-    success = solveHomotopy(data, threadData, nonlinsys);
+    success = solveHomotopy(data, threadData, nonlinsys, nonlinsys->scaled);
     break;
   case NLS_MIXED:
     mixedSolverData = nonlinsys->solverData;
     nonlinsys->solverData = mixedSolverData->newtonHomotopyData;
-    success = solveHomotopy(data, threadData, nonlinsys);
+    success = solveHomotopy(data, threadData, nonlinsys, nonlinsys->scaled);
     nonlinsys->solverData = mixedSolverData;
     break;
   default:
     throwStreamPrint(threadData, "unrecognized nonlinear solver");
   }
 
-  return success;
+  return validateNlsResult(nonlinsys->scaled, success);
+}
+
+static NLS_SOLVER_STATUS solveScaledNls(DATA *data, threadData_t *threadData,
+                                        NONLINEAR_SYSTEM_DATA *system, int size, modelica_boolean initialization)
+{
+  const NLS_USERDATA *userData = system->userData;
+  const SCALING_BINDING binding = {.userData = {data, threadData, userData->solverData}, .nls = system,
+    .jacobian = userData->analyticJacobian, .toleranceFactor = userData->toleranceFactor,
+    .reuseScaling = userData->reuseScaling, .size = size};
+  const SCALING_BINDING *initial = &binding;
+  while (1)
+  {
+    const SCALING_STATE state = scalingPrepare(&system->scaled, initial);
+    initial = NULL;
+    if (state == SCALING_EXHAUSTED)
+      break;
+    if (state == SCALING_FAILED)
+      continue;
+    if (state == SCALING_SOLVED && !initialization && validateNlsResult(system->scaled, NLS_SOLVED) == NLS_SOLVED)
+    {
+      infoStreamPrint(OMC_LOG_NLS_V, 0, "The start point solves non-linear system %d.", (int)system->equationIndex);
+      return binding.toleranceFactor > 1.0 ? NLS_SOLVED_LESS_ACCURACY : NLS_SOLVED;
+    }
+    modelica_boolean strictSolved = FALSE;
+    const NLS_SOLVER_STATUS status = initialization
+      ? solveInitialHomotopyAttempt(data, threadData, system)
+      : solveNlsAttempt(data, threadData, system, &strictSolved);
+    if (strictSolved)
+    {
+      system->getIterationVars(data, system->nlsx);
+      return NLS_SOLVED;
+    }
+    if (status != NLS_FAILED)
+      return binding.toleranceFactor > 1.0 ? NLS_SOLVED_LESS_ACCURACY : status;
+  }
+  scalingFinalize(system->scaled, system->scaled->nlsx, SCALING_RETURN);
+  return NLS_FAILED;
+}
+
+NLS_SOLVER_STATUS solveNLS(DATA *data, threadData_t *threadData, NONLINEAR_SYSTEM_DATA *system)
+{
+  const int size = system->size - (adaptiveHomotopy(data, system) ? 1 : 0);
+  return solveScaledNls(data, threadData, system, size, FALSE);
+}
+
+NLS_SOLVER_STATUS solveWithInitHomotopy(DATA *data, threadData_t *threadData, NONLINEAR_SYSTEM_DATA *system)
+{
+  const int size = system->size - (adaptiveHomotopy(data, system) ? 1 : 0);
+  return solveScaledNls(data, threadData, system, size, TRUE);
 }
 
 /*! \fn Solve all non-linear systems in data->simulationInfo->nonlinearSystemData.
@@ -1206,7 +1238,7 @@ int solve_nonlinear_system(DATA *data, threadData_t *threadData, int sysNumber)
     deactivateLogging();
   }
 
-  kinsol = (nonlinsys->nlsMethod == NLS_KINSOL) || (nonlinsys->nlsMethod == NLS_KINSOL_B);
+  kinsol = nonlinsys->nlsMethod == NLS_KINSOL;
 
   /* enable to avoid division by zero */
   data->simulationInfo->noThrowDivZero = 1;
@@ -1330,11 +1362,11 @@ int solve_nonlinear_system(DATA *data, threadData_t *threadData, int sysNumber)
       infoStreamPrint(OMC_LOG_INIT_HOMOTOPY, 0, "solve lambda0-system");
       nonlinsys->homotopySupport = 0;
       if (!kinsol) {
-        nonlinsys->solved = solveNLS(data, threadData, nonlinsys);
+        nonlinsys->solved = solveScaledNls(data, threadData, nonlinsys, nonlinsys->size - 1, FALSE);
       } else {
         nlsLs = data->simulationInfo->nlsLinearSolver;
         data->simulationInfo->nlsLinearSolver = NLS_LS_LAPACK;
-        nonlinsys->solved = solveWithInitHomotopy(data, threadData, nonlinsys);
+        nonlinsys->solved = solveScaledNls(data, threadData, nonlinsys, nonlinsys->size - 1, TRUE);
         data->simulationInfo->nlsLinearSolver = nlsLs;
       }
       nonlinsys->homotopySupport = 1;

@@ -39,7 +39,7 @@ plt-writer = ["dep:openmodelica_plt_writer"]
 # a model in wasm linear memory. Their modules are re-exported from this crate's
 # root, so `sim_meta::gbode` and friends still name them.
 openmodelica_solvers = { path = "../openmodelica_solvers", default-features = false }
-# gbode's `-gbnls=kinsol|experimental-kinsol|newton` solve through its KINSOL and
+# gbode's `-gbnls=kinsol|newton` solve through its KINSOL and
 # Newton, which `alloc_gbode` installs (`openmodelica_solvers` sits below it).
 openmodelica_nls = { path = "../openmodelica_nls", default-features = false }
 # The DAE solver for the DASSL driver. no_std-capable; the host pulls its `std`

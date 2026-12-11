@@ -59,6 +59,7 @@
 typedef struct DATA DATA;
 typedef struct VALUES_LIST VALUES_LIST;
 typedef struct JACOBIAN JACOBIAN;
+typedef struct SCALING_DATA SCALING_DATA;
 
 typedef int (*jacobianColumn_func_ptr)(DATA* data, threadData_t* threadData, JACOBIAN* thisJacobian, JACOBIAN* parentJacobian);
 typedef int (*initialAnalyticalJacobian_func_ptr)(DATA* data, threadData_t* threadData, JACOBIAN* jacobian);
@@ -459,9 +460,8 @@ typedef enum {
   NLS_SOLVED_LESS_ACCURACY = 2      /* NLS Solver found a solution with low accuracy */
 } NLS_SOLVER_STATUS;
 
-/* An FMU of a --daeMode model (OMC_FMI_DAE_MODE) solves its residual as a
- * nonlinear system (initDAEModeExplicitNLS), also when the model has none of its own. */
-#if !defined(OMC_NUM_NONLINEAR_SYSTEMS) || OMC_NUM_NONLINEAR_SYSTEMS>0 || defined(OMC_FMI_DAE_MODE)
+struct NLS_USERDATA;
+
 typedef struct NONLINEAR_SYSTEM_DATA
 {
   modelica_integer size;
@@ -535,6 +535,9 @@ typedef struct NONLINEAR_SYSTEM_DATA
   /* resizable arrays: computes the size of the system from the size parameters,
    * called before the system is allocated; NULL if the size is fixed */
   int (*updateSize)(struct DATA*, threadData_t*);
+
+  struct NLS_USERDATA *userData;
+  SCALING_DATA *scaled;
 } NONLINEAR_SYSTEM_DATA;
 
 /* The functions of a nonlinear system in the generated code; the runtime takes
@@ -553,11 +556,7 @@ typedef struct NONLINEAR_SYSTEM_FUNCTIONS
   int (*checkConstraints)(DATA* data, threadData_t *threadData);
   int (*updateSize)(struct DATA*, threadData_t*);
 } NONLINEAR_SYSTEM_FUNCTIONS;
-#else
-typedef void* NONLINEAR_SYSTEM_DATA;
-#endif
 
-#if !defined(OMC_NUM_LINEAR_SYSTEMS) || OMC_NUM_LINEAR_SYSTEMS>0
 struct LINEAR_SYSTEM_DATA;
 typedef struct LINEAR_SYSTEM_DATA LINEAR_SYSTEM_DATA;
 typedef struct LINEAR_SYSTEM_DATA
@@ -611,6 +610,11 @@ typedef struct LINEAR_SYSTEM_DATA
   double totalTime;                    /* save the totalTime */
   rtclock_t totalTimeClock;            /* time clock for the totalTime */
   double jacobianTime;                 /* save the time to calculate jacobians */
+
+  SPARSE_PATTERN *sparsePattern;       /* pattern of a sparse A */
+  SPARSE_PAIRS assembly;               /* entries of a sparse A before its pattern is known */
+  unsigned int *assemblyMap;           /* position in A of the nth setAElement call */
+  SCALING_DATA *scaled;
 } LINEAR_SYSTEM_DATA;
 
 /* The functions of a linear system in the generated code; the runtime takes
@@ -625,9 +629,6 @@ typedef struct LINEAR_SYSTEM_FUNCTIONS
   int (*strictTearingFunctionCall)(DATA* data, threadData_t* threadData);
   int (*checkConstraints)(DATA* data, threadData_t* threadData);
 } LINEAR_SYSTEM_FUNCTIONS;
-#else
-typedef void* LINEAR_SYSTEM_DATA;
-#endif
 
 #if !defined(OMC_NUM_MIXED_SYSTEMS) || OMC_NUM_MIXED_SYSTEMS>0
 typedef struct MIXED_SYSTEM_DATA

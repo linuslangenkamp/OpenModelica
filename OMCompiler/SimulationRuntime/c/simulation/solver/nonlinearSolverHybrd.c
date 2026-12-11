@@ -47,6 +47,7 @@ extern "C" {
 
 #include "nonlinearSystem.h"
 #include "nonlinearSolverHybrd.h"
+#include "scaling.h"
 
 extern double enorm_(integer *n, double *x);
 
@@ -64,41 +65,15 @@ DATA_HYBRD* allocateHybrdData(size_t size, NLS_USERDATA* userData)
   DATA_HYBRD* hybrdData = (DATA_HYBRD*) malloc(sizeof(DATA_HYBRD));
   assertStreamPrint(NULL, hybrdData != NULL, "allocationHybrdData() failed!");
 
-  /* fjac/fjacobian receive evalJacobian's dense output (strided by the
-   * analytic Jacobian's own sizeCols) and getAnalyticalJacobian's memcpy uses
-   * sizeRows*sizeCols directly -- both can exceed size*(size+1) for a
-   * partial-slice Jacobian with extra addressable-but-not-genuinely-unknown
-   * seed columns (see allocateHomotopyData's identical fix and
-   * NBJacobian.mo's partialSliceSeedCandidates whole-array fallback). Size
-   * those two buffers off the larger of the two; `size`/`n`, r__ (MINPACK's
-   * own internal packed triangular factor, sized purely off the genuine
-   * unknown count), and everything else below stays genuine (the solver
-   * itself must never see phantom unknowns). */
-  size_t jacCols = size + 1;
-  if (userData != NULL && userData->analyticJacobian != NULL &&
-      (size_t)userData->analyticJacobian->sizeCols > jacCols) {
-    jacCols = (size_t)userData->analyticJacobian->sizeCols;
-  }
+  const size_t jacCols = size + 1;
 
   hybrdData->initialized = FALSE;
-  hybrdData->resScaling = (double*) malloc(size*sizeof(double));
-  hybrdData->fvecScaled = (double*) malloc(size*sizeof(double));
-  hybrdData->useXScaling = 1;
-  hybrdData->xScalefactors = (double*) malloc(size*sizeof(double));
 
   hybrdData->n = size;
   hybrdData->x = (double*) malloc((size+1)*sizeof(double));
-  hybrdData->xSave = (double*) malloc((size+1)*sizeof(double));
-  hybrdData->xScaled = (double*) malloc((size+1)*sizeof(double));
   hybrdData->fvec = (double*) calloc(size, sizeof(double));
-  hybrdData->fvecSave = (double*) calloc(size, sizeof(double));
-  hybrdData->xtol = 1e-12;
   hybrdData->maxfev = size*10000;
-  hybrdData->ml = size - 1;
-  hybrdData->mu = size - 1;
-  hybrdData->epsfcn = 1e-12;
   hybrdData->diag = (double*) malloc(size*sizeof(double));
-  hybrdData->diagres = (double*) malloc(size*sizeof(double));
   hybrdData->mode = 1;
   hybrdData->factor = 100.0;
   hybrdData->nprint = -1;
@@ -106,7 +81,6 @@ DATA_HYBRD* allocateHybrdData(size_t size, NLS_USERDATA* userData)
   hybrdData->nfev = 0;
   hybrdData->njev = 0;
   hybrdData->fjac = (double*) calloc((size*jacCols), sizeof(double));
-  hybrdData->fjacobian = (double*) calloc((size*jacCols), sizeof(double));
   hybrdData->ldfjac = size;
   hybrdData->r__ = (double*) malloc(((size*(size+1))/2)*sizeof(double));
   hybrdData->lr = (size*(size + 1)) / 2;
@@ -131,18 +105,10 @@ DATA_HYBRD* allocateHybrdData(size_t size, NLS_USERDATA* userData)
  */
 void freeHybrdData(DATA_HYBRD* hybrdData)
 {
-  free(hybrdData->resScaling);
-  free(hybrdData->fvecScaled);
-  free(hybrdData->xScalefactors);
   free(hybrdData->x);
-  free(hybrdData->xSave);
-  free(hybrdData->xScaled);
   free(hybrdData->fvec);
-  free(hybrdData->fvecSave);
   free(hybrdData->diag);
-  free(hybrdData->diagres);
   free(hybrdData->fjac);
-  free(hybrdData->fjacobian);
   free(hybrdData->r__);
   free(hybrdData->qtf);
   free(hybrdData->wa1);
@@ -194,15 +160,14 @@ static void printStatus(DATA *data, DATA_HYBRD *solverData, int eqSystemNumber, 
 
   infoStreamPrint(logLevel, 1, "variables");
   for(i=0; i<solverData->n; i++)
-    infoStreamPrint(logLevel, 0, "[%ld] %s  = %.20e\n - scaling factor internal = %.16e\n"
-                    " - scaling factor external = %.16e", i+1,
+    infoStreamPrint(logLevel, 0, "[%ld] %s  = %.20e\n - scaling factor internal = %.16e", i+1,
                     modelInfoGetEquationVar(&data->modelData->modelDataXml,eqSystemNumber, i),
-                    solverData->x[i], solverData->diag[i], solverData->xScalefactors[i]);
+                    solverData->x[i], solverData->diag[i]);
   messageClose(logLevel);
 
   infoStreamPrint(logLevel, 1, "functions");
   for(i=0; i<solverData->n; i++)
-    infoStreamPrint(logLevel, 0, "res[%ld] = %.20e [scaling factor = %.16e]", i+1, solverData->fvec[i], solverData->resScaling[i]);
+    infoStreamPrint(logLevel, 0, "res[%ld] = %.20e", i+1, solverData->fvec[i]);
   messageClose(logLevel);
 
   infoStreamPrint(logLevel, 1, "statistics");
@@ -224,187 +189,55 @@ static void printStatus(DATA *data, DATA_HYBRD *solverData, int eqSystemNumber, 
  * @param f               Residual values f(x).
  * @return int            Return 0 on success.
  */
-static int getNumericalJacobian(NLS_USERDATA* hybrdUserData, double* jac, const double* x, double* f)
+static void wrapper_fvec_hybrj(const integer *n_p, const double* x, double* f,
+                                double* fjac, const integer* ldjac, integer* iflag, void* context)
 {
-  NONLINEAR_SYSTEM_DATA* systemData = hybrdUserData->nlsData;
-  DATA_HYBRD* solverData = (DATA_HYBRD*) systemData->solverData;
-
-  double delta_h = sqrt(solverData->epsfcn);
-  double delta_hh, delta_hhh, deltaInv;
-  integer iflag = 1;
-  int i, j, l;
-
-  memcpy(solverData->xSave, x, solverData->n*sizeof(double));
-
-  for(i = 0; i < solverData->n ; ++i)
+  NLS_USERDATA *userData = context;
+  const SCALING_DATA *scaled = userData->nlsData->scaled;
+  DATA_HYBRD *hybrdData = userData->nlsData->solverData;
+  int status = 0;
+  if (*iflag == 1)
   {
-    delta_hhh = solverData->epsfcn * f[i];
-    delta_hh = fmax(delta_h * fmax(fabs(x[i]), fabs(delta_hhh)), delta_h);
-    delta_hh = ((f[i] >= 0) ? delta_hh : -delta_hh);
-    delta_hh = x[i] + delta_hh - x[i];
-    deltaInv = 1. / delta_hh;
-    solverData->xSave[i] = x[i] + delta_hh;
-
-    if(OMC_ACTIVE_STREAM(OMC_LOG_NLS_JAC))
+    if(OMC_ACTIVE_STREAM(OMC_LOG_NLS_RES))
     {
-      infoStreamPrint(OMC_LOG_NLS_JAC, 0, "%d. %s = %f (delta_hh = %f)", i+1, modelInfoGetEquationVar(&hybrdUserData->data->modelData->modelDataXml, systemData->equationIndex, i), solverData->xSave[i], delta_hh);
+      infoStreamPrint(OMC_LOG_NLS_RES, 0, "-- residual function call %d --", (int)hybrdData->nfev);
+      printHybrdVector(x, *n_p, OMC_LOG_NLS_RES, "x vector (scaled)");
     }
-    wrapper_fvec_hybrj(&solverData->n, (const double*) solverData->xSave, solverData->fvecSave, solverData->fjacobian, &solverData->ldfjac, &iflag, hybrdUserData);
-
-    for(j = 0; j < solverData->n; ++j)
+    status = scalingResidual(scaled, x, f);
+    hybrdData->numberOfFunctionEvaluations++;
+    if(OMC_ACTIVE_STREAM(OMC_LOG_NLS_RES))
     {
-      l = i*solverData->n+j;
-      solverData->fjacobian[l] = jac[l] = (solverData->fvecSave[j] - f[j]) * deltaInv;
-    }
-    solverData->xSave[i] = x[i];
-  }
-
-  return 0;
-}
-
-/**
- * @brief Calculate analytic Jacobian J(x).
- *
- * Using symbolic Jacobian and sparsity + coloring.
- * x has to be set before calling this function.
- *
- * @param hybrdUserData   Pointer to hybrid solver user data.
- * @param jac             Contains values of Jacobian J(x) on exit.
- * @return int            Return 0 on success.
- */
-static int getAnalyticalJacobian(NLS_USERDATA* hybrdUserData, double* jac)
-{
-  DATA *data = hybrdUserData->data;
-  threadData_t *threadData = hybrdUserData->threadData;
-  NONLINEAR_SYSTEM_DATA* systemData = hybrdUserData->nlsData;
-  DATA_HYBRD* solverData = (DATA_HYBRD*)(systemData->solverData);
-  JACOBIAN* jacobian = hybrdUserData->analyticJacobian;
-
-  /* call generic dense Jacobian */
-  evalJacobian(data, threadData, jacobian, NULL, jac, TRUE);
-
-  memcpy(solverData->fjacobian, jac, (jacobian->sizeRows) * (jacobian->sizeCols) * sizeof(modelica_real));
-
-  return 0;
-}
-
-/**
- * @brief Residual and Jacobian function.
- *
- * @param n               Size of arrays x and f.
- * @param x               Vector x.
- * @param f               Residual vector f(x).
- *                        Set to residual vector on exit, if iflag=1.
- *                        Needs to be set as input, if iflag=2.
- * @param fjac            Array for Jacobian J(x)
- * @param ldjac           Leading dimension of Jacobian.
- * @param iflag           Flag signaling if residual or Jacobian should be evaluated.
- *                        iflag = 1 ==> Residual evaluation
- *                        iflag = 2 ==> Jacobian evaluation
- * @param userDataIn      User data. Get's typecasted to NLS_USERDATA
- */
-static void wrapper_fvec_hybrj(const integer *n_p, const double* x, double* f, double* fjac, const integer* ldjac, integer* iflag, void* userDataIn)
-{
-  int i,j;
-  int n = *n_p;
-  NLS_USERDATA* userData = (NLS_USERDATA*) userDataIn;
-  DATA* data = userData->data;
-  threadData_t* threadData = userData->threadData;
-  NONLINEAR_SYSTEM_DATA* systemData = userData->nlsData;
-  DATA_HYBRD* hybrdData = (DATA_HYBRD*)(systemData->solverData);
-  modelica_boolean continuous = data->simulationInfo->solveContinuous;
-  RESIDUAL_USERDATA resUserData = {.data=data, .threadData=threadData, .solverData=userData->solverData};
-
-  switch(*iflag)
-  {
-  case 1:
-    /* re-scaling x vector */
-    if(hybrdData->useXScaling)
-      for(i=0; i<n; i++)
-        hybrdData->xScaled[i] = x[i]*hybrdData->xScalefactors[i];
-
-    /* debug output */
-    if(OMC_ACTIVE_STREAM(OMC_LOG_NLS_RES)) {
-      infoStreamPrint(OMC_LOG_NLS_RES, 0, "-- residual function call %d -- scaling = %d", (int)hybrdData->nfev, hybrdData->useXScaling);
-      printHybrdVector(x, n, OMC_LOG_NLS_RES, "x vector (scaled)");
-      printHybrdVector(hybrdData->xScaled, n, OMC_LOG_NLS_RES, "x vector");
-    }
-
-    /* call residual function */
-    if(hybrdData->useXScaling){
-      (systemData->residualFunc)(&resUserData, (const double*) hybrdData->xScaled, f, (const int*)iflag);
-    } else {
-      (systemData->residualFunc)(&resUserData, x, f, (const int*)iflag);
-    }
-    /* A negative iflag makes MINPACK stop. */
-    if (OMC_ERROR_RAISED()) {
-      *iflag = -1;
-      return;
-    }
-
-    /* debug output */
-    if(OMC_ACTIVE_STREAM(OMC_LOG_NLS_RES)) {
-      printHybrdVector(f, n, OMC_LOG_NLS_RES, "residuals");
+      printHybrdVector(f, *n_p, OMC_LOG_NLS_RES, "residuals (scaled)");
       infoStreamPrint(OMC_LOG_NLS_RES, 0, "-- end of residual function call %d --", (int)hybrdData->nfev);
     }
-
-    hybrdData->numberOfFunctionEvaluations++;
-    break;
-  case 2:
-    /* set residual function continuous for jacobian calculation */
-    if(continuous)
-      data->simulationInfo->solveContinuous = FALSE;
-
-    if(OMC_ACTIVE_STREAM(OMC_LOG_NLS_RES))
-      infoStreamPrint(OMC_LOG_NLS_RES, 0, "-- begin calculating jacobian --");
-
-    /* performance measurement */
-    rt_ext_tp_tick(&systemData->jacobianTimeClock);
-
-    /* call apropreated jacobian function */
-    if(systemData->jacobianIndex != -1){
-      integer iflagtmp = 1;
-      wrapper_fvec_hybrj(n_p, x, f, fjac, ldjac, &iflagtmp, userData);
-
-      getAnalyticalJacobian(userData, fjac);
-    }
-    else{
-      getNumericalJacobian(userData, fjac, x, f);
-    }
-
-    /* debug output */
-    if (OMC_ACTIVE_STREAM(OMC_LOG_NLS_RES)) {
-      infoStreamPrint(OMC_LOG_NLS_RES, 0, "-- end calculating jacobian --");
-
-      if(OMC_ACTIVE_STREAM(OMC_LOG_NLS_JAC))
-      {
-        char *buffer = (char*)malloc(sizeof(char)*n*25);
-        infoStreamPrint(OMC_LOG_NLS_JAC, 1, "jacobian matrix [%dx%d]", n, n);
-        for(i=0; i<n; i++)
-        {
-          char *p = buffer;
-          for(j=0; j<n; j++)
-            p += sprintf(p, "%20.12g ", fjac[i*hybrdData->n+j]);
-          infoStreamPrint(OMC_LOG_NLS_JAC, 0, "%s", buffer);
-        }
-        messageClose(OMC_LOG_NLS_JAC);
-        free(buffer);
-      }
-    }
-    /* reset residual function again */
-    if(continuous)
-      data->simulationInfo->solveContinuous = TRUE;
-
-    /* performance measurement and statistics */
-    systemData->jacobianTime += rt_ext_tp_tock(&(systemData->jacobianTimeClock));
-    systemData->numberOfJEval++;
-
-    break;
-
-  default:
-    throwStreamPrint(NULL, "Well, this is embarrasing. The non-linear solver should never call this case.%d", (int)*iflag);
-    break;
   }
+  else if (*iflag == 2)
+  {
+    /* At the start point this is the Jacobian of the scaling, evaluated with
+     * solveContinuous set. The relations are those of the start point either way. */
+    const modelica_boolean continuous = userData->data->simulationInfo->solveContinuous;
+    userData->data->simulationInfo->solveContinuous = FALSE;
+    SYSTEM_MATRIX matrix = {.format = OMC_MATRIX_DENSE, .rows = *n_p,
+      .columns = *n_p, .leadingDimension = *ldjac, .values = fjac};
+    status = scalingJacobian(scaled, x, &matrix, FALSE);
+    if (!status && OMC_ACTIVE_STREAM(OMC_LOG_NLS_JAC))
+    {
+      char *buffer = malloc(*n_p * 25 * sizeof(char));
+      infoStreamPrint(OMC_LOG_NLS_JAC, 1, "jacobian matrix [%dx%d]", (int)*n_p, (int)*n_p);
+      for (int i = 0; i < *n_p; i++)
+      {
+        char *p = buffer;
+        for (int j = 0; j < *n_p; j++)
+          p += sprintf(p, "%20.12g ", fjac[i * *ldjac + j]);
+        infoStreamPrint(OMC_LOG_NLS_JAC, 0, "%s", buffer);
+      }
+      messageClose(OMC_LOG_NLS_JAC);
+      free(buffer);
+    }
+    userData->data->simulationInfo->solveContinuous = continuous;
+  }
+  if (status == SCALING_EVAL_FAILED)
+    omc_throw_again(userData->threadData);
 }
 
 /**
@@ -415,7 +248,7 @@ static void wrapper_fvec_hybrj(const integer *n_p, const double* x, double* f, d
  * @param nlsData             Pointer to non-linear system data.
  * @return NLS_SOLVER_STATUS  Return NLS_SOLVED on success and NLS_FAILED otherwise.
  */
-NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYSTEM_DATA* nlsData)
+NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYSTEM_DATA* nlsData, const SCALING_DATA *scaled)
 {
   DATA_HYBRD* hybrdData = (DATA_HYBRD*)nlsData->solverData;
   int eqSystemNumber = nlsData->equationIndex;
@@ -426,7 +259,8 @@ NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYS
   double xerror, xerror_scaled;
   NLS_SOLVER_STATUS success = NLS_FAILED;
   modelica_boolean catchedError;
-  double local_tol = 1e-12;
+  double local_tol = scaled->ftol;
+  hybrdData->xtol = scaled->xtol;
   double initial_factor = hybrdData->factor;
   int nfunc_evals = 0;
   modelica_boolean continuous = TRUE;
@@ -449,13 +283,9 @@ NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYS
   // Initialize lambda variable
   if (nlsData->homotopySupport) {
     hybrdData->x[hybrdData->n] = 1.0;
-    hybrdData->xSave[hybrdData->n] = 1.0;
-    hybrdData->xScaled[hybrdData->n] = 1.0;
   }
   else {
     hybrdData->x[hybrdData->n] = 0.0;
-    hybrdData->xSave[hybrdData->n] = 0.0;
-    hybrdData->xScaled[hybrdData->n] = 0.0;
   }
 
   /* debug output */
@@ -467,9 +297,9 @@ NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYS
       eqSystemNumber, (int) nlsData->size, data->localData[0]->timeValue);
 
     for(i = 0; i < hybrdData->n; i++) {
-      infoStreamPrint(OMC_LOG_NLS_V, 1, "%d. %s = %f", i+1, modelInfoGetEquationVar(&data->modelData->modelDataXml,eqSystemNumber, i), nlsData->nlsx[i]);
+      infoStreamPrint(OMC_LOG_NLS_V, 1, "%d. %s = %f", i+1, modelInfoGetEquationVar(&data->modelData->modelDataXml,eqSystemNumber, i), scaled->nlsx[i]);
       infoStreamPrint(OMC_LOG_NLS_V, 0, "    nominal = %f\nold = %f\nextrapolated = %f",
-          nlsData->nominalSign[i]*nlsData->positiveNominal[i], nlsData->nlsxOld[i], nlsData->nlsxExtrapolation[i]);
+          scaled->nominalSign[i]*scaled->positiveNominal[i], scaled->nlsxOld[i], scaled->nlsxExtrapolation[i]);
       messageClose(OMC_LOG_NLS_V);
     }
     messageClose(OMC_LOG_NLS_V);
@@ -477,42 +307,16 @@ NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYS
 
   /* set x vector */
   if(data->simulationInfo->discreteCall)
-    memcpy(hybrdData->x, nlsData->nlsx, hybrdData->n*(sizeof(double)));
+    memcpy(hybrdData->x, scaled->nlsx, hybrdData->n*(sizeof(double)));
   else
-    memcpy(hybrdData->x, nlsData->nlsxExtrapolation, hybrdData->n*(sizeof(double)));
-
-  for(i=0; i<hybrdData->n; i++){
-    hybrdData->xScalefactors[i] = fmax(fabs(hybrdData->x[i]), nlsData->positiveNominal[i]);
-  }
+    memcpy(hybrdData->x, scaled->nlsxExtrapolation, hybrdData->n*(sizeof(double)));
 
   /* start solving loop */
   while(!giveUp && !success)
   {
     /* constrain x */
     for(i=0; i<hybrdData->n; i++)
-      hybrdData->x[i] = fmax(nlsData->min[i], fmin(hybrdData->x[i], nlsData->max[i]));
-
-    for(i=0; i<hybrdData->n; i++)
-      hybrdData->xScalefactors[i] = fmax(fabs(hybrdData->x[i]), nlsData->positiveNominal[i]);
-
-    /* debug output */
-    if(OMC_ACTIVE_STREAM(OMC_LOG_NLS_V)) {
-      printHybrdVector(hybrdData->xScalefactors, (hybrdData->n), OMC_LOG_NLS_V, "scaling factors x vector");
-      printHybrdVector(hybrdData->x, (hybrdData->n), OMC_LOG_NLS_V, "Iteration variable values");
-    }
-
-    /* Scaling x vector */
-    if(hybrdData->useXScaling) {
-      for(i=0; i<hybrdData->n; i++) {
-        hybrdData->x[i] = (1.0/hybrdData->xScalefactors[i]) * hybrdData->x[i];
-      }
-    }
-
-    /* debug output */
-    if(OMC_ACTIVE_STREAM(OMC_LOG_NLS_V))
-    {
-      printHybrdVector(hybrdData->x, hybrdData->n, OMC_LOG_NLS_V, "Iteration variable values (scaled)");
-    }
+      hybrdData->x[i] = fmax(scaled->min[i], fmin(hybrdData->x[i], scaled->max[i]));
 
     /* set residual function continuous */
     data->simulationInfo->solveContinuous = continuous;
@@ -538,13 +342,7 @@ NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYS
       if(assertCalled)
       {
         infoStreamPrint(OMC_LOG_NLS_V, 0, "After assertions failed, found a solution for which assertions did not fail.");
-        /* re-scaling x vector */
-        for(i=0; i<hybrdData->n; i++){
-          if(hybrdData->useXScaling)
-            nlsData->nlsxOld[i] = hybrdData->x[i]*hybrdData->xScalefactors[i];
-          else
-            nlsData->nlsxOld[i] = hybrdData->x[i];
-        }
+        memcpy(scaled->nlsxOld, hybrdData->x, hybrdData->n * sizeof(double));
       }
       assertRetries = 0;
       assertCalled = 0;
@@ -581,11 +379,6 @@ NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYS
     /* reset residual function continuous */
     data->simulationInfo->solveContinuous = !continuous;
 
-    /* re-scaling x vector */
-    if(hybrdData->useXScaling)
-      for(i=0; i<hybrdData->n; i++)
-        hybrdData->x[i] = hybrdData->x[i]*hybrdData->xScalefactors[i];
-
     /* check for proper inputs */
     if(hybrdData->info == 0) {
       printErrorEqSyst(IMPROPER_INPUT, modelInfoGetEquation(&data->modelData->modelDataXml, eqSystemNumber),
@@ -596,10 +389,7 @@ NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYS
     {
       /* evaluate with discontinuities */
       if(data->simulationInfo->discreteCall){
-        int scaling = hybrdData->useXScaling;
         catchedError = TRUE;
-        if(scaling)
-          hybrdData->useXScaling = 0;
 
         data->simulationInfo->solveContinuous = FALSE;
 
@@ -619,61 +409,13 @@ NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYS
           assertCalled = 1;
         }
 
-        if(scaling)
-          hybrdData->useXScaling = 1;
-
         updateRelationsPre(data);
       }
     }
 
     if(hybrdData->info != -1)
     {
-      /* scaling residual vector */
-      {
-        int l=0;
-        for(i=0; i<hybrdData->n; i++){
-          hybrdData->resScaling[i] = 1e-16;
-          for(j=0; j<hybrdData->n; j++){
-            hybrdData->resScaling[i] = (fabs(hybrdData->fjacobian[l]) > hybrdData->resScaling[i])
-                    ? fabs(hybrdData->fjacobian[l]) : hybrdData->resScaling[i];
-            l++;
-          }
-          hybrdData->fvecScaled[i] = hybrdData->fvec[i] * (1 / hybrdData->resScaling[i]);
-        }
-        /* debug output */
-        if(OMC_ACTIVE_STREAM(OMC_LOG_NLS_V))
-        {
-          infoStreamPrint(OMC_LOG_NLS_V, 1, "scaling factors for residual vector");
-          for(i=0; i<hybrdData->n; i++)
-          {
-            infoStreamPrint(OMC_LOG_NLS_V, 1, "scaled residual [%d] : %.20e", i, hybrdData->fvecScaled[i]);
-            infoStreamPrint(OMC_LOG_NLS_V, 0, "scaling factor [%d] : %.20e", i, hybrdData->resScaling[i]);
-            messageClose(OMC_LOG_NLS_V);
-          }
-          messageClose(OMC_LOG_NLS_V);
-        }
-
-        /* debug output */
-        if(OMC_ACTIVE_STREAM(OMC_LOG_NLS_JAC))
-        {
-          char *buffer = (char*)malloc(sizeof(char)*hybrdData->n*15);
-
-          infoStreamPrint(OMC_LOG_NLS_JAC, 1, "jacobian matrix [%dx%d]", (int)hybrdData->n, (int)hybrdData->n);
-          for(i=0; i<hybrdData->n; i++)
-          {
-            char *p = buffer;
-            for(j=0; j<hybrdData->n; j++)
-              p += sprintf(p, "%10g ", hybrdData->fjacobian[i*hybrdData->n+j]);
-            infoStreamPrint(OMC_LOG_NLS_JAC, 0, "%s", buffer);
-          }
-          messageClose(OMC_LOG_NLS_JAC);
-          free(buffer);
-        }
-
-        /* check for error  */
-        xerror_scaled = enorm_(&hybrdData->n, hybrdData->fvecScaled);
-        xerror = enorm_(&hybrdData->n, hybrdData->fvec);
-      }
+      xerror_scaled = xerror = enorm_(&hybrdData->n, hybrdData->fvec);
     }
 
     /* reset non-contunuousCase */
@@ -689,7 +431,6 @@ NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYS
     /* solution found */
     if(hybrdData->info == 1 || xerror <= local_tol || xerror_scaled <= local_tol)
     {
-      int scaling;
 
       success = NLS_SOLVED;
       nfunc_evals += hybrdData->nfev;
@@ -698,12 +439,9 @@ NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYS
         infoStreamPrint(OMC_LOG_NLS_V, 0, "%d retries\n%d restarts", retries, retries2+retries3);
         messageClose(OMC_LOG_NLS_V);
       }
-      scaling = hybrdData->useXScaling;
-      if(scaling)
-        hybrdData->useXScaling = 0;
 
       /* take the solution */
-      memcpy(nlsData->nlsx, hybrdData->x, hybrdData->n*(sizeof(double)));
+      memcpy(scaled->nlsx, hybrdData->x, hybrdData->n*(sizeof(double)));
 
       /* try */
       {
@@ -724,8 +462,6 @@ NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYS
           giveUp = 0;
         }
       }
-      if(scaling)
-        hybrdData->useXScaling = 1;
     }
     else if((hybrdData->info == 4 || hybrdData->info == 5) && assertRetries < 1+hybrdData->n && assertCalled)
     {
@@ -733,17 +469,17 @@ NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYS
        * then, we try to modify start values to avoid the assert call.*/
       int i;
 
-      memcpy(hybrdData->x, nlsData->nlsxOld, hybrdData->n*(sizeof(double)));
+      memcpy(hybrdData->x, scaled->nlsxOld, hybrdData->n*(sizeof(double)));
 
       /* set all zero values to nominal values */
       if(assertRetries < 1)
       {
         for(i=0; i<hybrdData->n; i++)
         {
-          if(nlsData->nlsx[i] == 0)
+          if(scaled->nlsx[i] == 0)
           {
-            nlsData->nlsx[i] = nlsData->nominalSign[i]*nlsData->positiveNominal[i];
-            hybrdData->x[i] = nlsData->nlsx[i];
+            scaled->nlsx[i] = scaled->nominalSign[i]*scaled->positiveNominal[i];
+            hybrdData->x[i] = scaled->nlsx[i];
           }
         }
       }
@@ -751,7 +487,7 @@ NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYS
       else if(assertRetries < hybrdData->n+1)
       {
         i = assertRetries-1;
-        hybrdData->x[i] += 0.01*nlsData->nominalSign[i]*nlsData->positiveNominal[i];
+        hybrdData->x[i] += 0.01*scaled->nominalSign[i]*scaled->positiveNominal[i];
       }
 
       giveUp = 0;
@@ -769,9 +505,9 @@ NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYS
 
       /* set x vector */
       if(data->simulationInfo->discreteCall)
-        memcpy(hybrdData->x, nlsData->nlsx, hybrdData->n*(sizeof(double)));
+        memcpy(hybrdData->x, scaled->nlsx, hybrdData->n*(sizeof(double)));
       else
-        memcpy(hybrdData->x, nlsData->nlsxExtrapolation, hybrdData->n*(sizeof(double)));
+        memcpy(hybrdData->x, scaled->nlsxExtrapolation, hybrdData->n*(sizeof(double)));
 
       hybrdData->factor = hybrdData->factor / 10.0;
 
@@ -789,7 +525,7 @@ NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYS
       /* try to vary the initial values */
 
       for(i = 0; i < hybrdData->n; i++)
-        hybrdData->x[i] += nlsData->nominalSign[i]*nlsData->positiveNominal[i] * 0.1;
+        hybrdData->x[i] += scaled->nominalSign[i]*scaled->positiveNominal[i] * 0.1;
 
       hybrdData->factor = initial_factor;
       retries++;
@@ -802,66 +538,14 @@ NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYS
         printStatus(data, hybrdData, eqSystemNumber, &nfunc_evals, &xerror, &xerror_scaled, OMC_LOG_NLS_V);
       }
     }
-    else if((hybrdData->info == 4 || hybrdData->info == 5) && retries < 5)
-    {
-      /* try old values as x-Scaling factors */
-
-      /* set x vector */
-      if(data->simulationInfo->discreteCall)
-        memcpy(hybrdData->x, nlsData->nlsx, hybrdData->n*(sizeof(double)));
-      else
-        memcpy(hybrdData->x, nlsData->nlsxExtrapolation, hybrdData->n*(sizeof(double)));
-
-
-      for(i=0; i<hybrdData->n; i++)
-        hybrdData->xScalefactors[i] = fmax(fabs(nlsData->nlsxOld[i]), nlsData->positiveNominal[i]);
-
-      retries++;
-      giveUp = 0;
-      nfunc_evals += hybrdData->nfev;
-      if(OMC_ACTIVE_STREAM(OMC_LOG_NLS_V))
-      {
-        infoStreamPrint(OMC_LOG_NLS_V, 0, "iteration making no progress:\t try old values as scaling factors.");
-        printStatus(data, hybrdData, eqSystemNumber, &nfunc_evals, &xerror, &xerror_scaled, OMC_LOG_NLS_V);
-      }
-    }
-    else if((hybrdData->info == 4 || hybrdData->info == 5) && retries < 6)
-    {
-      int scaling = 0;
-      /* try to disable x-Scaling */
-
-      /* set x vector */
-      if(data->simulationInfo->discreteCall)
-        memcpy(hybrdData->x, nlsData->nlsx, hybrdData->n*(sizeof(double)));
-      else
-        memcpy(hybrdData->x, nlsData->nlsxExtrapolation, hybrdData->n*(sizeof(double)));
-
-      scaling = hybrdData->useXScaling;
-      if(scaling)
-        hybrdData->useXScaling = 0;
-
-      /* reset x-scaling factors */
-      for(i=0; i<hybrdData->n; i++)
-        hybrdData->xScalefactors[i] = fmax(fabs(hybrdData->x[i]), nlsData->positiveNominal[i]);
-
-      retries++;
-      giveUp = 0;
-      nfunc_evals += hybrdData->nfev;
-
-      if(OMC_ACTIVE_STREAM(OMC_LOG_NLS_V))
-      {
-        infoStreamPrint(OMC_LOG_NLS_V, 0, "iteration making no progress:\t try without scaling at all.");
-        printStatus(data, hybrdData, eqSystemNumber, &nfunc_evals, &xerror, &xerror_scaled, OMC_LOG_NLS_V);
-      }
-    }
-    else if((hybrdData->info == 4 || hybrdData->info == 5) && retries < 7  && data->simulationInfo->discreteCall)
+    else if((hybrdData->info == 4 || hybrdData->info == 5) && retries < 5  && data->simulationInfo->discreteCall)
     {
       /* try to solve non-continuous
        * work-a-round: since other wise some model does
        * stuck in event iteration. e.g.: Modelica.Mechanics.Rotational.Examples.HeatLosses
        */
 
-      memcpy(hybrdData->x, nlsData->nlsxOld, hybrdData->n*(sizeof(double)));
+      memcpy(hybrdData->x, scaled->nlsxOld, hybrdData->n*(sizeof(double)));
       retries++;
 
       /* try to solve a discontinuous system */
@@ -878,13 +562,9 @@ NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYS
       }
     /* Then try with old values (instead of extrapolating )*/
     } else if((hybrdData->info == 4 || hybrdData->info == 5) && retries2 < 1) {
-      int scaling = 0;
       /* set x vector */
-      memcpy(hybrdData->x, nlsData->nlsxOld, hybrdData->n*(sizeof(double)));
+      memcpy(hybrdData->x, scaled->nlsxOld, hybrdData->n*(sizeof(double)));
 
-      scaling = hybrdData->useXScaling;
-      if(!scaling)
-        hybrdData->useXScaling = 1;
 
       continuous = TRUE;
       hybrdData->factor = initial_factor;
@@ -901,9 +581,9 @@ NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYS
     } else if((hybrdData->info == 4 || hybrdData->info == 5) && retries2 < 2) {
       /* set x vector */
       if(data->simulationInfo->discreteCall)
-        memcpy(hybrdData->x, nlsData->nlsx, hybrdData->n*(sizeof(double)));
+        memcpy(hybrdData->x, scaled->nlsx, hybrdData->n*(sizeof(double)));
       else
-        memcpy(hybrdData->x, nlsData->nlsxExtrapolation, hybrdData->n*(sizeof(double)));
+        memcpy(hybrdData->x, scaled->nlsxExtrapolation, hybrdData->n*(sizeof(double)));
       for(i = 0; i < hybrdData->n; i++) {
         hybrdData->x[i] *= 1.01;
       };
@@ -921,9 +601,9 @@ NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYS
     } else if((hybrdData->info == 4 || hybrdData->info == 5) && retries2 < 3) {
       /* set x vector */
       if(data->simulationInfo->discreteCall)
-        memcpy(hybrdData->x, nlsData->nlsx, hybrdData->n*(sizeof(double)));
+        memcpy(hybrdData->x, scaled->nlsx, hybrdData->n*(sizeof(double)));
       else
-        memcpy(hybrdData->x, nlsData->nlsxExtrapolation, hybrdData->n*(sizeof(double)));
+        memcpy(hybrdData->x, scaled->nlsxExtrapolation, hybrdData->n*(sizeof(double)));
       for(i = 0; i < hybrdData->n; i++) {
         hybrdData->x[i] *= 0.99;
       };
@@ -940,7 +620,7 @@ NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYS
     } else if((hybrdData->info == 4 || hybrdData->info == 5) && retries2 < 4) {
       /* set x vector */
       for(i = 0; i < hybrdData->n; i++)
-        hybrdData->x[i] = nlsData->nominalSign[i]*nlsData->positiveNominal[i];
+        hybrdData->x[i] = scaled->nominalSign[i]*scaled->positiveNominal[i];
       retries = 0;
       retries2++;
       giveUp = 0;
@@ -949,40 +629,17 @@ NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYS
         infoStreamPrint(OMC_LOG_NLS_V, 0, " - iteration making no progress:\t try scaling factor as initial point.");
         printStatus(data, hybrdData, eqSystemNumber, &nfunc_evals, &xerror, &xerror_scaled, OMC_LOG_NLS_V);
       }
-    /* try own scaling factors */
-    } else if((hybrdData->info == 4 || hybrdData->info == 5) && retries2 < 5 && !assertCalled) {
-      /* set x vector */
-      if(data->simulationInfo->discreteCall)
-        memcpy(hybrdData->x, nlsData->nlsx, hybrdData->n*(sizeof(double)));
-      else
-        memcpy(hybrdData->x, nlsData->nlsxExtrapolation, hybrdData->n*(sizeof(double)));
-
-      for(i = 0; i < hybrdData->n; i++) {
-        hybrdData->diag[i] = fabs(hybrdData->resScaling[i]);
-        if(hybrdData->diag[i] <= 1e-16)
-          hybrdData->diag[i] = 1e-16;
-      }
-      retries = 0;
-      retries2++;
-      giveUp = 0;
-      hybrdData->mode = 2;
-      nfunc_evals += hybrdData->nfev;
-      if(OMC_ACTIVE_STREAM(OMC_LOG_NLS_V)) {
-        infoStreamPrint(OMC_LOG_NLS_V, 0, " - iteration making no progress:\t try with own scaling factors.");
-        printStatus(data, hybrdData, eqSystemNumber, &nfunc_evals, &xerror, &xerror_scaled, OMC_LOG_NLS_V);
-      }
     /* try without internal scaling */
     } else if((hybrdData->info == 4 || hybrdData->info == 5) && retries3 < 1) {
       /* set x vector */
       if(data->simulationInfo->discreteCall)
-        memcpy(hybrdData->x, nlsData->nlsx, hybrdData->n*(sizeof(double)));
+        memcpy(hybrdData->x, scaled->nlsx, hybrdData->n*(sizeof(double)));
       else
-        memcpy(hybrdData->x, nlsData->nlsxExtrapolation, hybrdData->n*(sizeof(double)));
+        memcpy(hybrdData->x, scaled->nlsxExtrapolation, hybrdData->n*(sizeof(double)));
 
       for(i = 0; i < hybrdData->n; i++)
         hybrdData->diag[i] = 1.0;
 
-      hybrdData->useXScaling = 1;
       retries = 0;
       retries2 = 0;
       retries3++;
@@ -993,24 +650,19 @@ NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYS
         infoStreamPrint(OMC_LOG_NLS_V, 0, " - iteration making no progress:\t disable solver internal scaling.");
         printStatus(data, hybrdData, eqSystemNumber, &nfunc_evals, &xerror, &xerror_scaled, OMC_LOG_NLS_V);
       }
-    /* try to reduce the tolerance a bit */
     } else if((hybrdData->info == 4 || hybrdData->info == 5) && retries3 < 6) {
-      /* set x vector */
       if(data->simulationInfo->discreteCall)
-        memcpy(hybrdData->x, nlsData->nlsx, hybrdData->n*(sizeof(double)));
+        memcpy(hybrdData->x, scaled->nlsx, hybrdData->n*(sizeof(double)));
       else
-        memcpy(hybrdData->x, nlsData->nlsxExtrapolation, hybrdData->n*(sizeof(double)));
+        memcpy(hybrdData->x, scaled->nlsxExtrapolation, hybrdData->n*(sizeof(double)));
 
-      /* reduce tolarance */
       local_tol = local_tol*10;
-
       hybrdData->factor = initial_factor;
       hybrdData->mode = 1;
 
       retries = 0;
       retries2 = 0;
       retries3++;
-
       giveUp = 0;
       nfunc_evals += hybrdData->nfev;
       if(OMC_ACTIVE_STREAM(OMC_LOG_NLS_V)) {
@@ -1028,7 +680,7 @@ NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYS
         printStatus(data, hybrdData, eqSystemNumber, &nfunc_evals, &xerror, &xerror_scaled, OMC_LOG_NLS_V);
       }
       /* take the best approximation */
-      memcpy(nlsData->nlsx, hybrdData->x, hybrdData->n*(sizeof(double)));
+      memcpy(scaled->nlsx, hybrdData->x, hybrdData->n*(sizeof(double)));
 
       giveUp = 1;
       success = NLS_FAILED;
@@ -1041,7 +693,6 @@ NLS_SOLVER_STATUS solveHybrd(DATA *data, threadData_t *threadData, NONLINEAR_SYS
   hybrdData->mode = 1;
 
   /* write statistics */
-  nlsData->numberOfFEval += hybrdData->numberOfFunctionEvaluations;
   /* iteration in hybrid are equal to the nfev numbers */
   nlsData->numberOfIterations += nfunc_evals;
 

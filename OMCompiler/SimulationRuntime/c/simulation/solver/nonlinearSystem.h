@@ -56,6 +56,8 @@ typedef struct NLS_USERDATA {
 
   void* solverData;                     /* Optional pointer to ODE solver data.
                                          * Used in NLS solving of ODE integrator step. */
+  double toleranceFactor;
+  modelica_boolean reuseScaling;
 } NLS_USERDATA;
 
 /**
